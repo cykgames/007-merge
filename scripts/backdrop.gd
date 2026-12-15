@@ -1,5 +1,13 @@
 extends Node2D
-## 背景、玻璃罐和死亡線。全部用 draw 指令畫出來。
+## 視差背景：主題圖層表（BackdropArt）+ 玻璃罐 + 死亡線。全部 draw 指令畫出。
+##
+## W6：背景從「一張漸層圖 + 一團光暈」升級成多層視差場景。每個主題是一張
+## 圖層表（形状 / 數量 / 視差係數 / 速度 / 頻段），近層掃得遠、遠層幾乎不動，
+## 所以深度是動出來的、不是顏色裝出來的。圖層表與節點佈局都快取一次，
+## _draw() 每幀零配置。
+
+## 天空漸層用幾條橫帶畫出來（免 texture，APK 零增量）
+const SKY_BANDS := 26
 
 ## 0..1，越接近 1 說明越危險，死亡線會變紅並加速閃爍
 var danger: float = 0.0:
@@ -9,23 +17,23 @@ var danger: float = 0.0:
 		if absf(was - danger) > 0.001:
 			queue_redraw()
 
-var _bg: GradientTexture2D
+## 目前主題名（orchard / night_market / deep_sea / circuit / autumn_ridge）
+var theme_name: String = "orchard":
+	set(value):
+		if not BackdropArt.is_theme(value):
+			return
+		theme_name = value
+		_apply_theme()
+
+var _layers: Array = []
+var _sky: Array = []
+var _accent := Color("c9885e")
 var _jar: StyleBoxFlat
 var _inner: StyleBoxFlat
 var _time := 0.0
 
 
 func _ready() -> void:
-	var g := Gradient.new()
-	g.set_color(0, Color("241a33"))
-	g.set_color(1, Color("54294c"))
-	_bg = GradientTexture2D.new()
-	_bg.gradient = g
-	_bg.width = 4
-	_bg.height = 256
-	_bg.fill_from = Vector2(0, 0)
-	_bg.fill_to = Vector2(0, 1)
-
 	_jar = StyleBoxFlat.new()
 	_jar.bg_color = Color(1, 1, 1, 0.07)
 	_jar.set_corner_radius_all(38)
@@ -38,20 +46,73 @@ func _ready() -> void:
 	_inner.corner_radius_top_right = 18
 	_inner.corner_radius_bottom_left = 28
 	_inner.corner_radius_bottom_right = 28
+	_apply_theme()
+
+
+func theme_names() -> Array[String]:
+	return BackdropArt.theme_names()
+
+
+## 選下一個主題，回傳新名字。選單裡的「場景」鈕就靠這個輪替。
+func cycle_theme() -> String:
+	var names := BackdropArt.theme_names()
+	if names.is_empty():
+		return theme_name
+	var i := names.find(theme_name)
+	theme_name = names[(i + 1) % names.size()]
+	return theme_name
+
+
+func layer_kinds() -> PackedStringArray:
+	var out := PackedStringArray()
+	for l in _layers:
+		out.append(String(l.get("kind", "")))
+	return out
+
+
+## 除錯/測試用：目前每層的視差位移快照。
+func parallax_offsets() -> Array[Vector2]:
+	var out: Array[Vector2] = []
+	for l in _layers:
+		out.append(BackdropArt.offset_for(l, _time))
+	return out
+
+
+func _apply_theme() -> void:
+	_layers = BackdropArt.layers_for(theme_name)
+	var spec: Dictionary = BackdropArt.SPEC.get(theme_name, {})
+	var sky: Array = spec.get("sky", [Color("241a33"), Color("54294c")])
+	_sky = []
+	for i in SKY_BANDS:
+		var f := float(i) / float(maxi(SKY_BANDS - 1, 1))
+		var seg := f * float(maxi(sky.size() - 1, 1))
+		var k := clampi(int(floor(seg)), 0, sky.size() - 2)
+		_sky.append((sky[k] as Color).lerp(sky[k + 1] as Color, seg - floor(seg)))
+	_accent = sky[sky.size() - 1] if sky.size() > 0 else Color("c9885e")
+	_jar.border_color = Color(_accent.r, _accent.g, _accent.b, 0.30)
+	queue_redraw()
 
 
 func _process(delta: float) -> void:
 	_time += delta
-	if danger > 0.01:
-		queue_redraw()
+	queue_redraw()
 
 
 func _draw() -> void:
-	draw_texture_rect(_bg, Rect2(Vector2.ZERO, GameLayout.SCREEN), false)
+	var h := GameLayout.SCREEN.y
+	var band_h := h / float(maxi(_sky.size() - 1, 1))
+	for i in _sky.size():
+		draw_rect(Rect2(0.0, float(i) * band_h - 1.0, GameLayout.SCREEN.x, band_h + 2.0), _sky[i])
 
-	# 背景光暈
-	draw_circle(Vector2(GameLayout.center_x(), 300.0), 420.0, Color(1, 0.7, 0.4, 0.045))
+	# 主題圖層：由遠到近（圖層表本身就是這個順序）
+	for l in _layers:
+		BackdropArt.draw_layer(self, l, _time)
 
+	_draw_jar()
+	_draw_death_line()
+
+
+func _draw_jar() -> void:
 	var l := GameLayout.WALL_L
 	var r := GameLayout.WALL_R
 	var top := 150.0
@@ -64,10 +125,10 @@ func _draw() -> void:
 	draw_line(Vector2(l + 22, top + 70), Vector2(l + 22, bot - 220), Color(1, 1, 1, 0.028), 16.0, true)
 	draw_line(Vector2(r - 30, top + 130), Vector2(r - 30, bot - 320), Color(1, 1, 1, 0.02), 9.0, true)
 
-	_draw_death_line(l, r)
 
-
-func _draw_death_line(l: float, r: float) -> void:
+func _draw_death_line() -> void:
+	var l := GameLayout.WALL_L
+	var r := GameLayout.WALL_R
 	var y := GameLayout.DEATH_Y
 	var calm := Color(1, 1, 1, 0.22)
 	var alarm := Color(1.0, 0.30, 0.32, 0.95)

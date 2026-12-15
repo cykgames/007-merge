@@ -12,6 +12,7 @@ const ENERGY_MAX := 100.0
 enum Skill { HAMMER, SHAKE, RAINBOW }
 
 const SKILL_NAMES: Array[String] = ["HAMMER", "SHAKE", "RAINBOW"]
+const SKILL_GLYPHS: Array[String] = ["bomb", "shuffle", "rainbow"]
 const SKILL_COSTS: Array[float] = [30.0, 45.0, 100.0]
 
 @onready var backdrop: Node2D = $Backdrop
@@ -33,6 +34,11 @@ const SKILL_COSTS: Array[float] = [30.0, 45.0, 100.0]
 @onready var over_best: Label = $UI/GameOver/Box/VBox/BestLabel
 @onready var over_title: Label = $UI/GameOver/Box/VBox/TitleLabel
 @onready var restart_button: Button = $UI/GameOver/Box/VBox/RestartButton
+@onready var theme_button: Button = $UI/GameOver/Box/VBox/ThemeButton
+@onready var rank_badge: RankBadge = $UI/GameOver/Box/VBox/RankBadge
+@onready var stat_merges: Label = $UI/GameOver/Box/VBox/StatMerges
+@onready var stat_combo: Label = $UI/GameOver/Box/VBox/StatCombo
+@onready var stat_fruit: Label = $UI/GameOver/Box/VBox/StatFruit
 
 var score := 0
 var energy := 0.0
@@ -40,6 +46,17 @@ var combo := 0
 var current_tier := 0
 var next_tier := 0
 var hammer_armed := false
+
+## 本局統計（結算畫面用）
+var merges := 0
+var max_combo := 0
+var best_tier := -1
+
+## 選中的場景主題跨局保留（static 活過 reload_current_scene）
+static var _theme_choice := "orchard"
+
+## 水果池預熱數量：開局就把這些節點建好，之後投放/合成零實例化
+const FRUIT_PREFILL := 18
 
 var _playing := true
 var _cooldown := 0.0
@@ -63,12 +80,18 @@ func _ready() -> void:
 	preview.add_child(_guide)
 
 	Fx.reset_announce()
+	Pool.prefill("fruit", FRUIT_SCENE, FRUIT_PREFILL)
+	backdrop.theme_name = _theme_choice
 	_build_skill_buttons()
 	_build_toast()
 	_style_energy_bar()
 	_style_button(restart_button)
 	restart_button.focus_mode = Control.FOCUS_NONE
 	restart_button.pressed.connect(_restart)
+	_style_button(theme_button)
+	theme_button.focus_mode = Control.FOCUS_NONE
+	theme_button.pressed.connect(_cycle_theme)
+	theme_button.text = "SCENERY: %s" % _theme_choice.to_upper()
 
 	codex.unlocked = SaveData.unlocked_tier
 	game_over_panel.visible = false
@@ -147,11 +170,11 @@ func _drop() -> void:
 	if not _playing or _cooldown > 0.0:
 		return
 
-	var f: Fruit = FRUIT_SCENE.instantiate()
+	var f := _acquire_fruit()
+	if f == null:
+		return
 	f.setup(current_tier)
 	f.position = Vector2(preview.position.x, GameLayout.DROP_Y)
-	f.merge_requested.connect(_on_merge_requested)
-	fruits_root.add_child(f)
 	f.linear_velocity = Vector2(0, 140)
 
 	Sfx.play_drop()
@@ -193,6 +216,13 @@ func _on_merge_requested(a: Fruit, b: Fruit) -> void:
 func _do_merge(a: Fruit, b: Fruit) -> void:
 	if not _playing or not is_instance_valid(a) or not is_instance_valid(b):
 		return
+	# 這個呼叫是 call_deferred 的：排隊期間其中一顆可能已經被歸還池子、
+	# 甚至被重新取用成別種水果。is_merging 是配對憑證——被回收過的水果
+	# 一定已被清掉旗標，直接作廢這次合成（否則會拿 NO_MERGE 去生水果）。
+	if not a.is_merging or not b.is_merging:
+		return
+	if FruitDB.merge_result(a.tier, b.tier) == FruitDB.NO_MERGE:
+		return
 
 	var pos := (a.global_position + b.global_position) * 0.5
 	var vel := (a.linear_velocity + b.linear_velocity) * 0.25
@@ -200,10 +230,9 @@ func _do_merge(a: Fruit, b: Fruit) -> void:
 	var col := FruitDB.color_of(maxi(a.tier, b.tier))
 	var old_radius := maxf(a.radius, b.radius)
 
-	a.queue_free()
-	b.queue_free()
-
+	merges += 1
 	combo += 1
+	max_combo = maxi(max_combo, combo)
 	_combo_timer = COMBO_WINDOW
 	var mult := minf(1.0 + 0.25 * float(combo - 1), COMBO_MAX_MULT)
 
@@ -237,20 +266,45 @@ func _do_merge(a: Fruit, b: Fruit) -> void:
 
 	_refresh_ui()
 
+	# 歸還放在最後：新生成的水果不會從池裡搶回這兩顆，物理識別碼也不會
+	# 在同一个延後批次裡被重複使用。
+	_release_fruit(a)
+	_release_fruit(b)
+
 
 func _spawn_fruit(tier: int, pos: Vector2, vel: Vector2) -> void:
-	var f: Fruit = FRUIT_SCENE.instantiate()
+	var f := _acquire_fruit()
+	if f == null:
+		return
 	f.setup(tier)
 	f.position = pos
 	f.has_landed = true
-	f.merge_requested.connect(_on_merge_requested)
-	fruits_root.add_child(f)
 	f.linear_velocity = vel
+
+
+## 取一顆池內水果：重置物理/旗標、接一次合成訊號。
+## 穩定狀態下這裡不再實例化任何節點（Pool 統計可驗證）。
+func _acquire_fruit() -> Fruit:
+	var f := Pool.acquire_scene("fruit", FRUIT_SCENE, fruits_root) as Fruit
+	if f == null:
+		return null
+	f.take_from_pool()
+	if not f.merge_requested.is_connected(_on_merge_requested):
+		f.merge_requested.connect(_on_merge_requested)
+	return f
+
+
+## 水果退場 = 歸還池子，不是銷毀。
+func _release_fruit(f: Fruit) -> void:
+	if f == null or not is_instance_valid(f):
+		return
+	Pool.release("fruit", f)
 
 
 ## Reached a tier: update the codex; first-time unlocks get a ceremony.
 ## Announcements go through the Fx queue so they never overlap each other.
 func _on_reached(tier: int, _pos: Vector2) -> void:
+	best_tier = maxi(best_tier, tier)
 	codex.highlight = tier
 	if SaveData.unlock(tier):
 		codex.unlocked = SaveData.unlocked_tier
@@ -336,7 +390,7 @@ func _swing_hammer(world_pos: Vector2) -> void:
 	Sfx.play_pop()
 	_shake = 10.0
 	target.is_merging = true
-	target.queue_free()
+	_release_fruit(target)
 	_refresh_ui()
 
 
@@ -374,6 +428,10 @@ func _game_over() -> void:
 	over_title.text = "NEW RECORD!" if is_record else "GAME OVER"
 	over_score.text = "SCORE  %d" % score
 	over_best.text = "BEST  %d" % SaveData.best_score
+	rank_badge.rank = RankBadge.rank_for(score)
+	stat_merges.text = "MERGES: %d" % merges
+	stat_combo.text = "BEST COMBO: x%d" % maxi(max_combo, 1)
+	stat_fruit.text = "BEST FRUIT: %s" % ("-" if best_tier < 0 else FruitDB.name_of(best_tier))
 	game_over_panel.visible = true
 	game_over_panel.modulate.a = 0.0
 	var tw := create_tween()
@@ -383,6 +441,13 @@ func _game_over() -> void:
 
 func _restart() -> void:
 	get_tree().reload_current_scene()
+
+
+## 換一套場景主題（選單/結算畫面的「SCENERY」鈕）。主題跨局保留。
+func _cycle_theme() -> void:
+	_theme_choice = backdrop.cycle_theme()
+	if theme_button != null:
+		theme_button.text = "SCENERY: %s" % _theme_choice.to_upper()
 
 
 # ---------------------------------------------------------------- UI
@@ -427,10 +492,17 @@ func _build_skill_buttons() -> void:
 		var b := Button.new()
 		b.custom_minimum_size = Vector2(178, 80)
 		b.focus_mode = Control.FOCUS_NONE
+		b.alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		b.add_theme_font_size_override("font_size", 21)
 		b.add_theme_color_override("font_color", Color(1, 1, 1))
 		b.add_theme_color_override("font_disabled_color", Color(1, 1, 1, 0.3))
 		_style_button(b)
+		# Drawn glyph on the free left side of the button (text hugs the right).
+		var glyph := SkillIcon.new()
+		glyph.kind = SKILL_GLYPHS[i]
+		glyph.position = Vector2(32, 40)
+		glyph.tint = Color(1, 1, 1, 0.92)
+		b.add_child(glyph)
 		b.pressed.connect(_use_skill.bind(i))
 		b.tooltip_text = _skill_tip(i)
 		# Mini progress bar: current energy relative to this skill's cost.

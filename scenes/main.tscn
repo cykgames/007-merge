@@ -1,10 +1,11 @@
-[gd_scene load_steps=10 format=3]
+[gd_scene load_steps=12 format=3]
 
 [ext_resource type="Script" path="res://scripts/game.gd" id="1_game"]
 [ext_resource type="Script" path="res://scripts/backdrop.gd" id="2_backdrop"]
 [ext_resource type="Script" path="res://scripts/codex.gd" id="3_codex"]
 [ext_resource type="Script" path="res://scripts/fruit_skin.gd" id="4_skin"]
 [ext_resource type="FontFile" path="res://assets/fonts/Outfit.ttf" id="5_outfit"]
+[ext_resource type="Script" path="res://scripts/rank_badge.gd" id="6_rank"]
 
 [sub_resource type="RectangleShape2D" id="RectangleShape2D_wall"]
 size = Vector2(60, 1300)
@@ -24,17 +25,35 @@ corner_radius_top_right = 20
 corner_radius_bottom_right = 20
 corner_radius_bottom_left = 20
 
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_plate"]
+bg_color = Color(0.086, 0.05, 0.145, 0.55)
+border_width_left = 2
+border_width_top = 2
+border_width_right = 2
+border_width_bottom = 2
+border_color = Color(1, 1, 1, 0.18)
+corner_radius_top_left = 20
+corner_radius_top_right = 20
+corner_radius_bottom_right = 20
+corner_radius_bottom_left = 20
+shadow_color = Color(0, 0, 0, 0.35)
+shadow_size = 8
+shadow_offset = Vector2(0, 3)
+
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_over"]
 bg_color = Color(0.172549, 0.113725, 0.247059, 0.968627)
-border_width_left = 3
-border_width_top = 3
-border_width_right = 3
-border_width_bottom = 3
-border_color = Color(1, 1, 1, 0.2)
+border_width_left = 4
+border_width_top = 4
+border_width_right = 4
+border_width_bottom = 4
+border_color = Color(1, 1, 1, 0.26)
 corner_radius_top_left = 28
 corner_radius_top_right = 28
 corner_radius_bottom_right = 28
 corner_radius_bottom_left = 28
+shadow_color = Color(0, 0, 0, 0.55)
+shadow_size = 22
+shadow_offset = Vector2(0, 8)
 
 [node name="Main" type="Node2D"]
 script = ExtResource("1_game")
@@ -82,6 +101,24 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
+
+[node name="ScorePanel" type="Panel" parent="UI/Hud"]
+layout_mode = 0
+offset_left = 140.0
+offset_top = 10.0
+offset_right = 470.0
+offset_bottom = 128.0
+mouse_filter = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_plate")
+
+[node name="Accent" type="ColorRect" parent="UI/Hud/ScorePanel"]
+layout_mode = 0
+offset_left = 0.0
+offset_top = 16.0
+offset_right = 6.0
+offset_bottom = 102.0
+mouse_filter = 2
+color = Color(1, 0.819608, 0.4, 0.85)
 
 [node name="ScoreLabel" type="Label" parent="UI/Hud"]
 layout_mode = 0
@@ -222,10 +259,10 @@ anchor_left = 0.5
 anchor_top = 0.5
 anchor_right = 0.5
 anchor_bottom = 0.5
-offset_left = -230.0
-offset_top = -215.0
-offset_right = 230.0
-offset_bottom = 215.0
+offset_left = -280.0
+offset_top = -360.0
+offset_right = 280.0
+offset_bottom = 360.0
 grow_horizontal = 2
 grow_vertical = 2
 theme_override_styles/panel = SubResource("StyleBoxFlat_over")
@@ -234,44 +271,79 @@ theme_override_styles/panel = SubResource("StyleBoxFlat_over")
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_left = 30.0
-offset_top = 40.0
-offset_right = -30.0
-offset_bottom = -40.0
+offset_left = 34.0
+offset_top = 34.0
+offset_right = -34.0
+offset_bottom = -34.0
 grow_horizontal = 2
 grow_vertical = 2
-theme_override_constants/separation = 20
+theme_override_constants/separation = 14
 alignment = 1
 
 [node name="TitleLabel" type="Label" parent="UI/GameOver/Box/VBox"]
 layout_mode = 2
 theme_override_colors/font_color = Color(1, 0.819608, 0.4, 1)
-theme_override_font_sizes/font_size = 48
+theme_override_fonts/font = ExtResource("5_outfit")
+theme_override_font_sizes/font_size = 44
 text = "GAME OVER"
 horizontal_alignment = 1
 
+[node name="RankBadge" type="Control" parent="UI/GameOver/Box/VBox"]
+custom_minimum_size = Vector2(0, 120)
+layout_mode = 2
+mouse_filter = 2
+script = ExtResource("6_rank")
+
 [node name="ScoreLabel" type="Label" parent="UI/GameOver/Box/VBox"]
 layout_mode = 2
-theme_override_font_sizes/font_size = 32
+theme_override_fonts/font = ExtResource("5_outfit")
+theme_override_font_sizes/font_size = 34
 text = "SCORE  0"
 horizontal_alignment = 1
 
 [node name="BestLabel" type="Label" parent="UI/GameOver/Box/VBox"]
 layout_mode = 2
 theme_override_colors/font_color = Color(1, 1, 1, 0.7)
-theme_override_font_sizes/font_size = 24
+theme_override_font_sizes/font_size = 22
 text = "BEST  0"
 horizontal_alignment = 1
 
+[node name="StatMerges" type="Label" parent="UI/GameOver/Box/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.62, 0.92, 0.85, 0.95)
+theme_override_font_sizes/font_size = 21
+text = "MERGES: 0"
+horizontal_alignment = 1
+
+[node name="StatCombo" type="Label" parent="UI/GameOver/Box/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.62, 0.92, 0.85, 0.95)
+theme_override_font_sizes/font_size = 21
+text = "BEST COMBO: 0"
+horizontal_alignment = 1
+
+[node name="StatFruit" type="Label" parent="UI/GameOver/Box/VBox"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.62, 0.92, 0.85, 0.95)
+theme_override_font_sizes/font_size = 21
+text = "BEST FRUIT: -"
+horizontal_alignment = 1
+
 [node name="RestartButton" type="Button" parent="UI/GameOver/Box/VBox"]
-custom_minimum_size = Vector2(0, 76)
+custom_minimum_size = Vector2(0, 72)
 layout_mode = 2
 theme_override_font_sizes/font_size = 28
 text = "PLAY AGAIN"
 
+[node name="ThemeButton" type="Button" parent="UI/GameOver/Box/VBox"]
+custom_minimum_size = Vector2(0, 54)
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "SCENERY: ORCHARD"
+
 [node name="CreditLabel" type="Label" parent="UI/GameOver/Box/VBox"]
 layout_mode = 2
 theme_override_colors/font_color = Color(1, 1, 1, 0.55)
-theme_override_font_sizes/font_size = 16
+theme_override_font_sizes/font_size = 14
 text = "by cykbot6 · adapted from jlake/merge-fruits (MIT)"
 horizontal_alignment = 1
