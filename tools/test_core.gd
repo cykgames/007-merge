@@ -10,7 +10,11 @@ extends Node
 ## 2. Negative control: a second drop inside DROP_COOLDOWN adds nothing.
 ## 3. Two same-tier fruits spawned in contact merge through the REAL physics
 ##    pipeline (body_entered -> merge_requested -> _do_merge): score increases
-##    and the fruit count follows the 2->1 rule.
+##    and the LIVE fruit count follows the 2->1 rule.
+##    "Live" = visible: since W6 the pool parks a spent fruit by HIDING it in
+##    place (perf review M4: a reparent per fire was the dominant merge cost),
+##    so fruits_root.get_child_count() saturates at the pool size and is no
+##    longer a measure of "fruits on the board". Same helper the W6 gate uses.
 ## 4. FruitDB merge table: same tier +1, different tiers NO_MERGE, max tier
 ##    ANNIHILATE, WILD promotes the other fruit, WILD+max ANNIHILATE,
 ##    WILD+WILD -> WILD_MERGE_TIER.
@@ -42,31 +46,39 @@ func _check(name: String, ok: bool) -> void:
 		_fails += 1
 
 
+## Fruits actually in play. Pool parks spent fruits hidden in their parent
+## (W6 perf M4), so child count != board count; only visible fruits count.
+func _live_fruits() -> int:
+	var n := 0
+	for c in main.fruits_root.get_children():
+		var f := c as Fruit
+		if f != null and f.visible:
+			n += 1
+	return n
+
+
 func _process(_delta: float) -> void:
 	frame += 1
 	if frame == 10:
-		_count_before = main.fruits_root.get_child_count()
+		_count_before = _live_fruits()
 		main._cooldown = 0.0
 		main.preview.position.x = GameLayout.center_x()
 		main._drop()
-		_check("drop_adds_one_fruit",
-			main.fruits_root.get_child_count() == _count_before + 1)
+		_check("drop_adds_one_fruit", _live_fruits() == _count_before + 1)
 		_check("drop_advances_tier", main.current_tier == 1)
-		var c: int = main.fruits_root.get_child_count()
+		var c: int = _live_fruits()
 		main._drop()   # still inside DROP_COOLDOWN -> must be refused
-		_check("cooldown_blocks_second_drop",
-			main.fruits_root.get_child_count() == c)
+		_check("cooldown_blocks_second_drop", _live_fruits() == c)
 	elif frame == 60:
 		# Two cherries spawned overlapping -> real contact merge.
 		var cx := GameLayout.center_x()
 		_score_before = main.score
-		_count_before = main.fruits_root.get_child_count()
+		_count_before = _live_fruits()
 		main._spawn_fruit(0, Vector2(cx - 20.0, 500.0), Vector2.ZERO)
 		main._spawn_fruit(0, Vector2(cx + 20.0, 500.0), Vector2.ZERO)
 	elif frame == 180:
 		_check("contact_merge_scored", main.score > _score_before)
-		_check("contact_merge_count_2_to_1",
-			main.fruits_root.get_child_count() < _count_before + 2)
+		_check("contact_merge_count_2_to_1", _live_fruits() < _count_before + 2)
 		_check("table_same_tier_plus_1", FruitDB.merge_result(3, 3) == 4)
 		_check("table_diff_tiers_no_merge",
 			FruitDB.merge_result(2, 5) == FruitDB.NO_MERGE)

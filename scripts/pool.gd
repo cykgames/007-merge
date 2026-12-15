@@ -7,9 +7,20 @@ extends RefCounted
 ## burst + ring + score popup on EVERY merge. Instantiating and freeing those
 ## nodes per event is the dominant source of per-frame allocation and ObjectDB
 ## churn in this game. The pool hands back the SAME node instances forever:
-## acquire() re-parents a parked node, release() parks it again -- nothing is
+## acquire() wakes a parked node, release() parks it again -- nothing is
 ## instantiated or freed once the pools are warm, which is exactly what the W6
 ## test asserts (steady-state allocation must be zero).
+##
+## Parking model (W6 review, perf M3/M4): a parked node STAYS WHERE IT IS and is
+## hidden. The first revision moved every released node under a root-level
+## W6PoolDriver, which (a) reparented every FX node twice per fire -- a
+## CanvasItem reparent rebuilds its canvas item, so the "zero churn" pool was
+## adding per-event work -- and (b) let parked nodes outlive the scene that owns
+## them, so a scene reload grew the park by PREFILL every time. Now:
+##   * release()  -> reset_for_pool() + visible = false, no reparent
+##   * acquire()  -> visible = true, reparent ONLY if the caller asks for a
+##                   different parent (happens once per prewarmed node)
+##   * prefill()  -> tops the park UP to `count`, idempotent across reloads
 ##
 ## Pooled-node contract (duck-typed, so the pool stays game-agnostic):
 ##   reset_for_pool()  called on release -- park yourself (hide, freeze, zero
@@ -25,9 +36,11 @@ extends RefCounted
 const HOLDER_NAME := "W6Pool"
 
 static var _driver: Node = null
-static var _free := {}        # key -> Array[Node] parked and ready
+static var _free := {}        # key -> Array[Node] parked (hidden, in place)
 static var _created := {}     # key -> int nodes ever instantiated
 static var _reused := {}      # key -> int acquires served from the park
+static var _parked := {}      # instance_id -> key, so double release is a no-op
+static var _caps := {}        # instance_id -> bitmask of pooled methods
 static var _anim_node: Array = []
 static var _anim_key: Array = []
 static var _anim_dur: Array = []
@@ -41,16 +54,16 @@ static var reused_total := 0
 static var peak_per_frame := 0
 static var _created_this_frame := 0
 
+# has_method() is a per-call hash lookup; a pooled node answers animate()/
+# release() thousands of times, so the answer is cached per instance.
+const _CAP_ANIM := 1
+const _CAP_RESET := 2
 
-## Driver node: one Node under root that owns the parked nodes and advances the
-## FX timelines. Created lazily so requiring Pool from any script is safe, and
-## attached DEFERREDLY because Pool is usually first touched from a _ready(),
-## while the root is still busy setting up its children. The tick is wired
-## through a Callable bound to this script resource, so the file never has to
-## reference its own global class name (that would break whenever the project's
-## global class cache is stale).
+
+## Driver node: one Node under root whose only job is to advance the animated
+## and delayed entries. It never owns pooled nodes.
 class PoolDriver extends Node:
-	var tick_fn: Callable
+	var tick_fn: Callable = Callable()
 
 	func _process(delta: float) -> void:
 		if tick_fn.is_valid():
@@ -72,15 +85,41 @@ static func _ensure() -> Node:
 	return d
 
 
-static func _park() -> Node:
-	return _ensure()
-
-
 static func _slot(key: String) -> void:
 	if not _free.has(key):
 		_free[key] = []
 		_created[key] = 0
 		_reused[key] = 0
+
+
+## Cached duck-typing for one pooled node.
+static func _cap(n: Node) -> int:
+	var id := n.get_instance_id()
+	if _caps.has(id):
+		return int(_caps[id])
+	var bits := 0
+	if n.has_method("update_fx"):
+		bits |= _CAP_ANIM
+	if n.has_method("reset_for_pool"):
+		bits |= _CAP_RESET
+	_caps[id] = bits
+	return bits
+
+
+## Drop entries a scene reload (or any external free) has invalidated. Without
+## this the park keeps handing back freed instances, and the typed assignment in
+## _acquire/_tick errors before its own guard can run (W6 review MEDIUM-3).
+static func _purge(key: String) -> void:
+	if not _free.has(key):
+		return
+	var arr: Array = _free[key]
+	var keep: Array = []
+	for n in arr:
+		if is_instance_valid(n):
+			keep.append(n)
+		else:
+			_parked.erase(n.get_instance_id())
+	_free[key] = keep
 
 
 # ------------------------------------------------------------------- acquire --
@@ -102,23 +141,31 @@ static func _acquire(key: String, parent: Node, scene: PackedScene, script: Scri
 	_slot(key)
 	var arr: Array = _free[key]
 	var n: Node = null
-	if not arr.is_empty():
-		n = arr.pop_back()
+	while not arr.is_empty():
+		var cand = arr.pop_back()
+		if is_instance_valid(cand):
+			n = cand
+			break
+		_parked.erase(cand.get_instance_id())
+	if n != null:
+		_parked.erase(n.get_instance_id())
 		_reused[key] = int(_reused[key]) + 1
 		reused_total += 1
 	else:
-		n = scene.instantiate() if scene != null else script.new()
-		if n == null:
+		var made = scene.instantiate() if scene != null else script.new()
+		if made == null or not (made is Node):
 			return null
+		n = made
 		_created[key] = int(_created[key]) + 1
 		created_total += 1
 		_created_this_frame += 1
 		if _created_this_frame > peak_per_frame:
 			peak_per_frame = _created_this_frame
 	var p := n.get_parent()
-	if p != null and p != parent:
+	if p == null:
+		parent.add_child(n)
+	elif p != parent:
 		p.remove_child(n)
-	if n.get_parent() == null:
 		parent.add_child(n)
 	if n is CanvasItem:
 		(n as CanvasItem).visible = true
@@ -129,22 +176,16 @@ static func _acquire(key: String, parent: Node, scene: PackedScene, script: Scri
 static func release(key: String, node: Node) -> void:
 	if node == null or not is_instance_valid(node):
 		return
-	var park := _park()
-	if park == null:
-		node.free()
-		return
-	if node.get_parent() == park:
+	var id := node.get_instance_id()
+	if _parked.has(id):
 		return	# already parked -- double release is a no-op, never a crash
 	_cancel_anim(node)
-	if node.has_method("reset_for_pool"):
+	if _cap(node) & _CAP_RESET:
 		node.call("reset_for_pool")
-	var p := node.get_parent()
-	if p != null:
-		p.remove_child(node)
-	park.add_child(node)
 	if node is CanvasItem:
 		(node as CanvasItem).visible = false
 	_slot(key)
+	_parked[id] = key
 	(_free[key] as Array).append(node)
 
 
@@ -191,15 +232,19 @@ static func _tick(delta: float) -> void:
 	_created_this_frame = 0
 	var i := _anim_node.size() - 1
 	while i >= 0:
+		# Validate the RAW slot first: assigning a freed instance to a typed
+		# var is itself an engine error, so the guard must run before the cast.
+		if not is_instance_valid(_anim_node[i]):
+			_drop_anim(i)
+			i -= 1
+			continue
 		var n: Node = _anim_node[i]
 		_anim_t[i] = float(_anim_t[i]) + delta
-		if not is_instance_valid(n):
-			_drop_anim(i)
-		elif _anim_t[i] >= float(_anim_dur[i]):
+		if _anim_t[i] >= float(_anim_dur[i]):
 			var key := String(_anim_key[i])
 			_drop_anim(i)
 			release(key, n)
-		elif n.has_method("update_fx"):
+		elif _cap(n) & _CAP_ANIM:
 			n.call("update_fx", clampf(float(_anim_t[i]) / float(_anim_dur[i]), 0.0, 1.0))
 		i -= 1
 	var j := _delay_cb.size() - 1
@@ -224,14 +269,19 @@ static func _swap_delay(j: int) -> void:
 
 
 # -------------------------------------------------------------------- stats --
-## Warm the park up front so the first drops/merges never instantiate.
-## Nodes are parked (hidden, frozen) -- they cost memory, not scene-tree churn.
+## Warm the park up so the first drops/merges never instantiate. Idempotent:
+## it TOPS UP to `count`, so a scene reload (which re-runs _ready) neither
+## doubles the park nor frees anything (W6 review MEDIUM-2 / difficulty D2).
+## Prewarm nodes are parented to the driver and move to their real parent on
+## first acquire -- one reparent per node, ever.
 static func prefill(key: String, scene: PackedScene, count: int) -> void:
-	var park := _park()
+	var park := _ensure()
 	if park == null or scene == null:
 		return
 	_slot(key)
-	for i in count:
+	_purge(key)
+	var have := (_free[key] as Array).size()
+	for i in range(have, count):
 		var n := scene.instantiate()
 		if n == null:
 			return
@@ -241,10 +291,11 @@ static func prefill(key: String, scene: PackedScene, count: int) -> void:
 		# A node parked outside the tree has not run _ready() yet (its @onready
 		# handles are still null) -- a fresh instance is already clean, so the
 		# reset contract only runs on nodes that really lived once.
-		if n.is_node_ready() and n.has_method("reset_for_pool"):
+		if n.is_node_ready() and (_cap(n) & _CAP_RESET):
 			n.call("reset_for_pool")
 		_created[key] = int(_created[key]) + 1
 		created_total += 1
+		_parked[n.get_instance_id()] = key
 		(_free[key] as Array).append(n)
 
 
@@ -263,8 +314,13 @@ static func reset_counters() -> void:
 static func stats() -> Dictionary:
 	var pools := {}
 	for k in _created:
+		var arr: Array = _free.get(k, [])
+		var live := 0
+		for n in arr:
+			if is_instance_valid(n):
+				live += 1
 		pools[k] = {"created": int(_created[k]), "reused": int(_reused.get(k, 0)),
-				"idle": (_free.get(k, []) as Array).size()}
+				"idle": live}
 	return {
 		"created_total": created_total,
 		"reused_total": reused_total,
@@ -273,7 +329,3 @@ static func stats() -> Dictionary:
 		"live_delayed": _delay_cb.size(),
 		"pools": pools,
 	}
-
-
-static func live_animated() -> int:
-	return _anim_node.size()

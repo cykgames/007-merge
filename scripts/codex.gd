@@ -7,10 +7,16 @@ var unlocked: int = -1:
 		unlocked = value
 		queue_redraw()
 
-## 本局剛合成出來的等級，會高亮一下
+## 本局剛合成出來的等級，會高亮一下。
+## 「一下」有硬上限（W6 複審 perf M1）：舊版只有設值、從來不清，第一次合成後
+## highlight 就永遠 >=0，codex 每幀 queue_redraw + 重畫 ~100 條指令直到結束，
+## 而且 _pulse 無限成長。超過 PULSE_WINDOW 就自己清掉、停止重畫。
+const PULSE_WINDOW := 1.2
+
 var highlight: int = -1:
 	set(value):
 		highlight = value
+		_pulse = 0.0
 		queue_redraw()
 
 const MIN_R := 13.0
@@ -21,9 +27,15 @@ var _pulse := 0.0
 
 
 func _process(delta: float) -> void:
-	if highlight >= 0:
-		_pulse += delta
-		queue_redraw()
+	if highlight < 0:
+		return
+	_pulse += delta
+	if _pulse >= PULSE_WINDOW:
+		# Take the setter path so the plate redraws one last time without the
+		# glow, then _process goes quiet until the next merge.
+		highlight = -1
+		return
+	queue_redraw()
 
 
 func _draw() -> void:

@@ -5,6 +5,11 @@ extends Control
 ## The old results card was three lines of text; this gives the run a visible
 ## trophy tier. The ladder is data (RANKS), the art is code (shield polygon +
 ## pip star + ribbon), so it scales with any score range and adds no assets.
+##
+## All geometry comes from layout(), a pure function of the node size. _draw()
+## and tools/w6_polish_test.gd read the SAME dictionary, so "the ribbon lands on
+## the SCORE row" (the W6 review's HIGH-1) cannot come back unnoticed: the gate
+## asserts layout(w,h).top >= 0 and .bottom <= h for the real node size.
 ## Author: cykagent (AI agent), W6 polish wave.
 
 const RANKS: Array[Dictionary] = [
@@ -15,6 +20,17 @@ const RANKS: Array[Dictionary] = [
 	{"min": 9000, "label": "DIAMOND", "color": Color("7ad7ff")},
 	{"min": 20000, "label": "MYTH", "color": Color("ff7fd0")},
 ]
+
+## Row height the badge asks the VBox for. The old 120px row could not hold the
+## glow ring + shield + ribbon + rank word, so the ribbon was painted over the
+## SCORE row below it.
+const MIN_HEIGHT := 168.0
+
+## Vertical budget, in units of the shield radius r.
+const TOP_PAD := 5.0
+const FOOT := 22.0			# room for the "RANK n / N" line under the ribbon
+const GLOW_OUT := 1.33		# glow ring outer edge above the centre (incl. width)
+const BAND_OUT := 1.92		# ribbon band bottom below the centre
 
 var rank: int = 0:
 	set(value):
@@ -30,26 +46,39 @@ static func rank_for(score: int) -> int:
 	return idx
 
 
-static func label_for(score: int) -> String:
-	return String(RANKS[rank_for(score)]["label"])
+## Everything _draw() needs, derived so the whole artwork provably fits the
+## node rect: top = TOP_PAD + GLOW_OUT*r, band bottom = TOP_PAD + (GLOW_OUT +
+## BAND_OUT)*r, and r is chosen so that bottom + FOOT == h.
+static func layout(w: float, h: float) -> Dictionary:
+	var ww := maxf(w, 160.0)
+	var hh := maxf(h, MIN_HEIGHT)
+	var r := minf((hh - TOP_PAD - FOOT) / (GLOW_OUT + BAND_OUT), ww * 0.22)
+	var center := Vector2(ww * 0.5, TOP_PAD + r * GLOW_OUT)
+	var band := Rect2(center.x - r * 1.55, center.y + r * 1.30, r * 3.1, r * 0.62)
+	return {
+		"center": center,
+		"r": r,
+		"band": band,
+		"top": center.y - r * GLOW_OUT,
+		"bottom": hh - 2.0,	# "RANK n / N" baseline sits at h-4, descender below
+		"band_bottom": band.end.y,
+	}
 
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	custom_minimum_size = Vector2(0, 120)
-
-
-func set_score(score: int) -> void:
-	rank = rank_for(score)
+	custom_minimum_size = Vector2(0, MIN_HEIGHT)
 
 
 func _draw() -> void:
+	var lay := layout(size.x, size.y)
 	var w := maxf(size.x, 160.0)
-	var h := maxf(size.y, 110.0)
+	var h := maxf(size.y, MIN_HEIGHT)
+	var center: Vector2 = lay["center"]
+	var r: float = lay["r"]
+	var band: Rect2 = lay["band"]
 	var info: Dictionary = RANKS[rank]
 	var col: Color = info["color"]
-	var center := Vector2(w * 0.5, h * 0.44)
-	var r := minf(h * 0.40, w * 0.22)
 
 	# Outer glow ring, then the shield plate.
 	draw_arc(center, r * 1.22, 0.0, TAU, 40, Color(col.r, col.g, col.b, 0.18), r * 0.22, true)
@@ -78,8 +107,7 @@ func _draw() -> void:
 		draw_circle(p, r * 0.13, col)
 		draw_circle(p + Vector2(-r * 0.04, -r * 0.04), r * 0.05, Color(1, 1, 1, 0.8))
 
-	# Ribbon banner under the shield.
-	var band := Rect2(center.x - r * 1.55, center.y + r * 1.42, r * 3.1, r * 0.62)
+	# Ribbon banner under the shield, rank word inside it.
 	draw_rect(band, Color(col.r, col.g, col.b, 0.22))
 	draw_line(band.position, band.position + Vector2(0, band.size.y), col, 2.0, true)
 	draw_line(Vector2(band.end.x, band.position.y), Vector2(band.end.x, band.end.y), col, 2.0, true)

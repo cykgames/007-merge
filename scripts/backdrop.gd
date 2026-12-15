@@ -2,20 +2,24 @@ extends Node2D
 ## 視差背景：主題圖層表（BackdropArt）+ 玻璃罐 + 死亡線。全部 draw 指令畫出。
 ##
 ## W6：背景從「一張漸層圖 + 一團光暈」升級成多層視差場景。每個主題是一張
-## 圖層表（形状 / 數量 / 視差係數 / 速度 / 頻段），近層掃得遠、遠層幾乎不動，
-## 所以深度是動出來的、不是顏色裝出來的。圖層表與節點佈局都快取一次，
-## _draw() 每幀零配置。
+## 圖層表（形状 / 數量 / 視差係數 / 速度 / 尺寸 / 頻段），近層掃得遠、遠層幾乎
+## 不動，所以深度是動出來的、不是顏色裝出來的。
+##
+## 快取範圍要講清楚（W6 複審 M2）：快取的是「圖層表 + 節點佈局 + 天空漸層」，
+## _draw() 不再重建這些 Dictionary；但視差本身就是時間函數，所以 _draw() 仍是
+## 每幀重畫，多邊形頂點（_ridge / _poly / _strand）每幀重算。這裡宣稱的是
+## 「零配置（不重建資料結構）」，不是「零運算」。
 
 ## 天空漸層用幾條橫帶畫出來（免 texture，APK 零增量）
 const SKY_BANDS := 26
 
-## 0..1，越接近 1 說明越危險，死亡線會變紅並加速閃爍
+## 0..1，越接近 1 說明越危險，死亡線會變紅並加速閃爍。
+## 注意：本節點 _process() 每幀 queue_redraw()（視差需要），所以這裡不需要
+## 自己觸發重畫 —— 舊版的閾值分支是死代碼，已移除。
 var danger: float = 0.0:
 	set(value):
-		var was := danger
 		danger = clampf(value, 0.0, 1.0)
-		if absf(was - danger) > 0.001:
-			queue_redraw()
+
 
 ## 目前主題名（orchard / night_market / deep_sea / circuit / autumn_ridge）
 var theme_name: String = "orchard":
@@ -49,10 +53,6 @@ func _ready() -> void:
 	_apply_theme()
 
 
-func theme_names() -> Array[String]:
-	return BackdropArt.theme_names()
-
-
 ## 選下一個主題，回傳新名字。選單裡的「場景」鈕就靠這個輪替。
 func cycle_theme() -> String:
 	var names := BackdropArt.theme_names()
@@ -71,10 +71,12 @@ func layer_kinds() -> PackedStringArray:
 
 
 ## 除錯/測試用：目前每層的視差位移快照。
+## 走 RENDERER 用的同一個取樣器（BackdropArt.item_offset），所以 W6 gate 量到
+## 的就是 draw 函式真的套用的位移，不是畫圖程式可以無視的另一套模型。
 func parallax_offsets() -> Array[Vector2]:
 	var out: Array[Vector2] = []
 	for l in _layers:
-		out.append(BackdropArt.offset_for(l, _time))
+		out.append(BackdropArt.item_offset(l, _time))
 	return out
 
 

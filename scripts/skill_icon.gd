@@ -8,7 +8,7 @@ extends Node2D
 ## every device and costs zero APK bytes.
 ## Author: cykagent (AI agent), W6 polish wave.
 
-@export var kind: String = "bomb":
+@export var kind: String = "hammer":
 	set(value):
 		kind = value
 		queue_redraw()
@@ -24,6 +24,18 @@ extends Node2D
 		size_r = maxf(4.0, value)
 		queue_redraw()
 
+## Conservative half-extent of the drawn art, in units of size_r. The bomb's
+## spark alone reaches (1.40r, -1.66r) from the centre, so a glyph is NOT
+## contained by its radius. Callers reserve a column with this constant and
+## tools/w6_polish_test.gd uses it to prove the button label never draws on top
+## of the glyph (W6 review HIGH-2).
+const DRAW_EXTENT := 1.7
+
+
+## Reserved square half-size for a glyph of the given radius.
+static func extent_for(radius: float) -> float:
+	return radius * DRAW_EXTENT
+
 
 func _draw() -> void:
 	match kind:
@@ -31,12 +43,18 @@ func _draw() -> void:
 			_shuffle()
 		"rainbow":
 			_rainbow()
+		"hammer":
+			_hammer()
 		_:
-			_bomb()
+			# A typo used to fall through to the hammer and look plausible. Draw a
+			# loud placeholder instead so the mistake is visible in one frame.
+			push_warning("SkillIcon: unknown glyph kind '%s'" % kind)
+			draw_rect(Rect2(-size_r, -size_r, size_r * 2.0, size_r * 2.0),
+					Color(1.0, 0.2, 0.35, 0.8), false, 3.0, true)
 
 
 ## Hammer/smash: a heavy head with an impact shockwave.
-func _bomb() -> void:
+func _hammer() -> void:
 	var r := size_r
 	draw_circle(Vector2(-r * 0.15, r * 0.18), r * 0.78, Color(0.16, 0.13, 0.22, 0.95))
 	draw_circle(Vector2(-r * 0.15, r * 0.18), r * 0.66, tint)

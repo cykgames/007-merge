@@ -12,8 +12,27 @@ const ENERGY_MAX := 100.0
 enum Skill { HAMMER, SHAKE, RAINBOW }
 
 const SKILL_NAMES: Array[String] = ["HAMMER", "SHAKE", "RAINBOW"]
-const SKILL_GLYPHS: Array[String] = ["bomb", "shuffle", "rainbow"]
+const DEFAULT_THEME := "orchard"
+const SKILL_GLYPHS: Array[String] = ["hammer", "shuffle", "rainbow"]
 const SKILL_COSTS: Array[float] = [30.0, 45.0, 100.0]
+
+## Skill-button glyph layout. The label is right-aligned and its left content
+## margin is DERIVED from the glyph's reserved box (SkillIcon.DRAW_EXTENT), so a
+## wider label can never be painted over the glyph -- the W6 review's HIGH-2
+## (HAMMER/RAINBOW text drawn straight through the icon) is structurally gone,
+## and tools/w6_polish_test.gd measures the box, the margin and the real font
+## metrics instead of trusting a comment.
+const GLYPH_R := 15.0
+const GLYPH_AT := Vector2(30.0, 40.0)
+const SKILL_FONT_SIZE := 18
+## Vertical content margins of a skill button. Together with the 80 px button
+## they leave the label a 54 px band: the longest labels ("HAMMER  30",
+## "RAINBOW  100") wrap to two 25 px lines inside the glyph-cleared content
+## rect, and the probe measures exactly that (a 48 px band clipped them by
+## 2 px -- W6 review HIGH-1 family: no label may be clipped).
+const SKILL_MARGIN_TOP := 16.0
+const SKILL_MARGIN_RIGHT := 8.0
+const SKILL_MARGIN_BOTTOM := 10.0
 
 @onready var backdrop: Node2D = $Backdrop
 @onready var codex: Node2D = $Codex
@@ -52,15 +71,32 @@ var merges := 0
 var max_combo := 0
 var best_tier := -1
 
-## 選中的場景主題跨局保留（static 活過 reload_current_scene）
-static var _theme_choice := "orchard"
+## 選中的場景主題：跨局保留（static 活過 reload_current_scene），並寫進
+## SaveData，所以關掉 App 重開也不會永遠回到預設主題（W6 複審 SCENE MEDIUM-2）。
+static var _theme_choice := "":
+	set(value):
+		_theme_choice = value if BackdropArt.is_theme(value) else "orchard"
+
 
 ## 水果池預熱數量：開局就把這些節點建好，之後投放/合成零實例化
 const FRUIT_PREFILL := 18
 
+
+## Reserved glyph column of a skill button -- shared by _build_skill_buttons()
+## and the W6 gate so the two can never disagree.
+static func skill_glyph_box() -> Rect2:
+	var e := SkillIcon.extent_for(GLYPH_R)
+	return Rect2(GLYPH_AT - Vector2(e, e), Vector2(e * 2.0, e * 2.0))
+
+
+static func skill_content_margin_left() -> float:
+	return ceilf(skill_glyph_box().end.x) + 2.0
+
+
 var _playing := true
 var _cooldown := 0.0
 var _combo_timer := 0.0
+var _combo_shown := 0	## last combo number actually written to the label
 var _danger := 0.0
 var _shake := 0.0
 var _skill_buttons: Array[Button] = []
@@ -81,6 +117,7 @@ func _ready() -> void:
 
 	Fx.reset_announce()
 	Pool.prefill("fruit", FRUIT_SCENE, FRUIT_PREFILL)
+	_theme_choice = SaveData.theme_key()
 	backdrop.theme_name = _theme_choice
 	_build_skill_buttons()
 	_build_toast()
@@ -91,7 +128,7 @@ func _ready() -> void:
 	_style_button(theme_button)
 	theme_button.focus_mode = Control.FOCUS_NONE
 	theme_button.pressed.connect(_cycle_theme)
-	theme_button.text = "SCENERY: %s" % _theme_choice.to_upper()
+	theme_button.text = _theme_button_text()
 
 	codex.unlocked = SaveData.unlocked_tier
 	game_over_panel.visible = false
@@ -214,14 +251,23 @@ func _on_merge_requested(a: Fruit, b: Fruit) -> void:
 
 
 func _do_merge(a: Fruit, b: Fruit) -> void:
-	if not _playing or not is_instance_valid(a) or not is_instance_valid(b):
+	if not is_instance_valid(a) or not is_instance_valid(b):
 		return
 	# 這個呼叫是 call_deferred 的：排隊期間其中一顆可能已經被歸還池子、
 	# 甚至被重新取用成別種水果。is_merging 是配對憑證——被回收過的水果
 	# 一定已被清掉旗標，直接作廢這次合成（否則會拿 NO_MERGE 去生水果）。
+	#
+	# 每一條提前離開的路都要把兩顆水果歸還池子（W6 複審 LOW-4）：漏掉的話
+	# 池子永久少兩顆，而且卡在場上的 is_merging 水果會被死亡線掃描跳過，
+	# 等於讓這局的失敗條件永久失效。
 	if not a.is_merging or not b.is_merging:
+		_release_pair(a, b)
 		return
 	if FruitDB.merge_result(a.tier, b.tier) == FruitDB.NO_MERGE:
+		_release_pair(a, b)
+		return
+	if not _playing:
+		_release_pair(a, b)
 		return
 
 	var pos := (a.global_position + b.global_position) * 0.5
@@ -301,6 +347,14 @@ func _release_fruit(f: Fruit) -> void:
 	Pool.release("fruit", f)
 
 
+## 作廢一次合成時成對歸還（旗標已清掉，不會再被死亡線跳過）。
+func _release_pair(a: Fruit, b: Fruit) -> void:
+	for f in [a, b]:
+		if f != null and is_instance_valid(f):
+			f.is_merging = false
+			_release_fruit(f)
+
+
 ## Reached a tier: update the codex; first-time unlocks get a ceremony.
 ## Announcements go through the Fx queue so they never overlap each other.
 func _on_reached(tier: int, _pos: Vector2) -> void:
@@ -340,7 +394,9 @@ func _use_skill(skill: int) -> void:
 			energy -= cost
 			for child in fruits_root.get_children():
 				var f := child as Fruit
-				if f == null or f.is_merging:
+				# 池內待用的水果也掛在 fruits_root 下（hide-in-place），
+				# 沒在畫面上的這局不算，別對凍結本體做無效衝量。
+				if f == null or f.is_merging or not f.visible:
 					continue
 				var dir := Vector2(randf_range(-1.0, 1.0), randf_range(-1.4, -0.5)).normalized()
 				f.apply_central_impulse(dir * f.mass * 340.0)
@@ -374,7 +430,7 @@ func _swing_hammer(world_pos: Vector2) -> void:
 	var target: Fruit = null
 	for child in fruits_root.get_children():
 		var f := child as Fruit
-		if f == null or f.is_merging:
+		if f == null or f.is_merging or not f.visible:
 			continue
 		if world_pos.distance_to(f.global_position) > f.radius:
 			continue
@@ -400,7 +456,7 @@ func _check_danger(delta: float) -> void:
 	var over := false
 	for child in fruits_root.get_children():
 		var f := child as Fruit
-		if f == null or f.is_merging or not f.has_landed:
+		if f == null or f.is_merging or not f.has_landed or not f.visible:
 			continue
 		if f.global_position.y - f.radius < GameLayout.DEATH_Y:
 			over = true
@@ -417,6 +473,9 @@ func _game_over() -> void:
 	_playing = false
 	preview.visible = false
 	hammer_armed = false
+	# 圖鑑高亮是「本局剛合成」的語意，結算畫面蓋上去之後它一直閃在最後一顆
+	# 水果後面（而且 codex._process 每幀重畫）。結束就清掉（W6 複審 M0）。
+	codex.highlight = -1
 	# 定格整罐水果，避免結算介面後面還在滾動、還在加分
 	for child in fruits_root.get_children():
 		var f := child as Fruit
@@ -440,14 +499,25 @@ func _game_over() -> void:
 
 
 func _restart() -> void:
+	# Kill live SFX before the scene goes away: the AudioStreamPlayer pool is an
+	# autoload, so without this the last merge/pop keeps playing over the fresh
+	# run (and a game-over jingle outlives the game-over screen). W6 review M1.
+	Sfx.stop_all()
 	get_tree().reload_current_scene()
 
 
-## 換一套場景主題（選單/結算畫面的「SCENERY」鈕）。主題跨局保留。
+## 換一套場景主題（選單/結算畫面的「SCENERY」鈕）。主題跨局保留，而且落盤。
 func _cycle_theme() -> void:
 	_theme_choice = backdrop.cycle_theme()
+	SaveData.set_theme_key(_theme_choice)
 	if theme_button != null:
-		theme_button.text = "SCENERY: %s" % _theme_choice.to_upper()
+		theme_button.text = _theme_button_text()
+
+
+## Player-facing label -- never the raw SPEC key ("AUTUMN_RIDGE" is an internal
+## identifier, not something to show on a button).
+func _theme_button_text() -> String:
+	return "SCENERY: %s" % BackdropArt.theme_label(_theme_choice)
 
 
 # ---------------------------------------------------------------- UI
@@ -481,10 +551,16 @@ func _refresh_ui() -> void:
 func _update_combo_label() -> void:
 	if combo >= 2 and _combo_timer > 0.0:
 		combo_label.visible = true
-		combo_label.text = "COMBO x%d" % combo
+		# The label is refreshed EVERY frame while a combo is alive, but the
+		# string only changes when the combo number does -- formatting it
+		# unconditionally allocated a String per frame (W6 review perf L2).
+		if combo != _combo_shown:
+			_combo_shown = combo
+			combo_label.text = "COMBO x%d" % combo
 		combo_label.modulate.a = clampf(_combo_timer / COMBO_WINDOW + 0.35, 0.0, 1.0)
 	else:
 		combo_label.visible = false
+		_combo_shown = 0
 
 
 func _build_skill_buttons() -> void:
@@ -493,14 +569,19 @@ func _build_skill_buttons() -> void:
 		b.custom_minimum_size = Vector2(178, 80)
 		b.focus_mode = Control.FOCUS_NONE
 		b.alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		b.add_theme_font_size_override("font_size", 21)
+		# Longest label ("RAINBOW  100") must never be hard-clipped: it wraps at
+		# a word boundary inside the content rect instead of running off the
+		# button, and the content rect starts right after the glyph column.
+		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		b.add_theme_font_size_override("font_size", SKILL_FONT_SIZE)
 		b.add_theme_color_override("font_color", Color(1, 1, 1))
 		b.add_theme_color_override("font_disabled_color", Color(1, 1, 1, 0.3))
-		_style_button(b)
-		# Drawn glyph on the free left side of the button (text hugs the right).
+		_style_button(b, skill_content_margin_left())
+		# Drawn glyph in the reserved left column (text hugs the right).
 		var glyph := SkillIcon.new()
 		glyph.kind = SKILL_GLYPHS[i]
-		glyph.position = Vector2(32, 40)
+		glyph.size_r = GLYPH_R
+		glyph.position = GLYPH_AT
 		glyph.tint = Color(1, 1, 1, 0.92)
 		b.add_child(glyph)
 		b.pressed.connect(_use_skill.bind(i))
@@ -530,9 +611,11 @@ func _build_skill_buttons() -> void:
 		lock.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		lock.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 		lock.offset_left = -30.0
-		lock.offset_top = 5.0
+		# Sits ABOVE the label block (content margin top = SKILL_MARGIN_TOP), so
+		# the padlock never overlaps the first text line.
+		lock.offset_top = 1.0
 		lock.offset_right = -8.0
-		lock.offset_bottom = 27.0
+		lock.offset_bottom = SKILL_MARGIN_TOP - 1.0
 		lock.visible = false
 		b.add_child(lock)
 		_skill_locks.append(lock)
@@ -613,7 +696,11 @@ class LockBadge extends Control:
 		draw_circle(Vector2(w * 0.5, h * 0.64), w * 0.09, Color(0.2, 0.2, 0.25, 1))
 
 
-func _style_button(b: Button) -> void:
+## Shared button skin. When [param content_left] >= 0 the text content rect is
+## pinned to (content_left, SKILL_MARGIN_TOP) .. (right-8, bottom-12) on EVERY
+## state stylebox, so the label cannot move under the glyph when the button is
+## hovered/pressed/disabled.
+func _style_button(b: Button, content_left := -1.0) -> void:
 	var normal := StyleBoxFlat.new()
 	normal.bg_color = Color(1, 1, 1, 0.14)
 	normal.set_corner_radius_all(16)
@@ -630,10 +717,16 @@ func _style_button(b: Button) -> void:
 	disabled.bg_color = Color(0, 0, 0, 0.28)
 	disabled.border_color = Color(1, 1, 1, 0.08)
 
-	b.add_theme_stylebox_override("normal", normal)
-	b.add_theme_stylebox_override("hover", hover)
-	b.add_theme_stylebox_override("pressed", pressed)
-	b.add_theme_stylebox_override("disabled", disabled)
+	var boxes: Array = [normal, hover, pressed, disabled]
+	var states: Array = ["normal", "hover", "pressed", "disabled"]
+	for i in boxes.size():
+		var box := boxes[i] as StyleBoxFlat
+		if content_left >= 0.0:
+			box.content_margin_left = content_left
+			box.content_margin_top = SKILL_MARGIN_TOP
+			box.content_margin_right = SKILL_MARGIN_RIGHT
+			box.content_margin_bottom = SKILL_MARGIN_BOTTOM
+		b.add_theme_stylebox_override(states[i], box)
 	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 
 

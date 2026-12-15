@@ -8,7 +8,6 @@ extends CPUParticles2D
 ## Author: cykagent (AI agent), W6 polish wave.
 
 var live := false
-var _life := 0.62
 
 
 func _ready() -> void:
@@ -30,13 +29,23 @@ func _ready() -> void:
 	color_ramp = ramp
 
 
+## Particle budget for ONE burst. `count` is clamped into this range on purpose:
+## CPU particle cost is linear in the count, so the loudest call in the game
+## (DOUBLE MELON BOOM asks for 40) sets the ceiling. The clamp used to be an
+## undocumented 24, which silently cut that boom by 40 % and the hammer burst
+## (26) by 8 % -- W6 review LOW-6. tools/w6_polish_test.gd asserts every caller
+## in game.gd fits under MAX_PARTICLES, so a future "ask for 200" cannot be
+## quietly truncated again.
+const MIN_PARTICLES := 6
+const MAX_PARTICLES := 40
+
+
 func fire(pos: Vector2, tint: Color, radius: float, count: int) -> void:
 	live = true
 	position = pos
 	color = tint
-	amount = clampi(count, 6, 24)
-	_life = 0.50 + clampf(radius / 900.0, 0.0, 0.30)
-	lifetime = _life
+	amount = clampi(count, MIN_PARTICLES, MAX_PARTICLES)
+	lifetime = 0.50 + clampf(radius / 900.0, 0.0, 0.30)
 	gravity = Vector2(0, 760.0 + radius * 4.2)
 	initial_velocity_min = radius * 2.6
 	initial_velocity_max = radius * 7.2
@@ -58,7 +67,3 @@ func reset_for_pool() -> void:
 	emitting = false
 	visible = false
 	modulate = Color.WHITE
-
-
-func life_time() -> float:
-	return _life + 0.10
