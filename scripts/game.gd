@@ -116,6 +116,11 @@ func _ready() -> void:
 	preview.add_child(_guide)
 
 	Fx.reset_announce()
+	# A scene reload frees every node the old scene owned -- including the FX
+	# nodes parked under $Effects. Purge ALL parks first, then top up "fruit":
+	# without this the FX parks held freed nodes forever and every Fx.burst()
+	# after a restart walked into a use-after-free (W6 re-review NEW-1).
+	Pool.purge_all()
 	Pool.prefill("fruit", FRUIT_SCENE, FRUIT_PREFILL)
 	_theme_choice = SaveData.theme_key()
 	backdrop.theme_name = _theme_choice
@@ -267,7 +272,12 @@ func _do_merge(a: Fruit, b: Fruit) -> void:
 		_release_pair(a, b)
 		return
 	if not _playing:
-		_release_pair(a, b)
+		# 唯一的例外（W6 複審 NEW-2）：game-over 幀延後進來的合成。_game_over()
+		# 已經把整罐水果定格給結算畫面，這時歸還 pair 會讓兩顆水果在面板後面
+		# 變 invisible。作廢配對、保持可見/定格即可；場景重載會釋放它們，
+		# Pool._purge() 會回收殘留的 park 記錄。
+		a.is_merging = false
+		b.is_merging = false
 		return
 
 	var pos := (a.global_position + b.global_position) * 0.5

@@ -109,17 +109,33 @@ static func _cap(n: Node) -> int:
 ## Drop entries a scene reload (or any external free) has invalidated. Without
 ## this the park keeps handing back freed instances, and the typed assignment in
 ## _acquire/_tick errors before its own guard can run (W6 review MEDIUM-3).
+##
+## The id-side map is pruned FROM THE ID SIDE: calling get_instance_id() on an
+## entry that failed is_instance_valid() is itself a use-after-free (W6 re-review
+## NEW-1 -- the first revision of this guard crashed the shipped Restart path,
+## signal 11 in _purge via _ready -> prefill, 5/5). instance_from_id() is the
+## safe direction: it returns null for a dead id and never touches the object.
 static func _purge(key: String) -> void:
 	if not _free.has(key):
 		return
-	var arr: Array = _free[key]
 	var keep: Array = []
-	for n in arr:
+	for n in _free[key]:
 		if is_instance_valid(n):
 			keep.append(n)
-		else:
-			_parked.erase(n.get_instance_id())
 	_free[key] = keep
+	for id in _parked.keys():
+		if String(_parked[id]) == key and instance_from_id(id) == null:
+			_parked.erase(id)
+
+
+## Purge EVERY park, not just the one being prefilled (W6 re-review NEW-1 fix
+## item 3): the shipped reload path only prefills "fruit", so the FX parks
+## ("burst"/"ring"/"float") were never purged -- after a scene reload they held
+## freed nodes permanently and every Fx.burst()/ring()/float_text() walked
+## straight into the use-after-free in _acquire (reviewer repro B, 3/3).
+static func purge_all() -> void:
+	for key in _free.keys():
+		_purge(String(key))
 
 
 # ------------------------------------------------------------------- acquire --
@@ -146,7 +162,9 @@ static func _acquire(key: String, parent: Node, scene: PackedScene, script: Scri
 		if is_instance_valid(cand):
 			n = cand
 			break
-		_parked.erase(cand.get_instance_id())
+		# Invalid candidate: skip it. NEVER call get_instance_id() on a freed
+		# instance -- that is a use-after-free (W6 re-review NEW-1, reviewer
+		# repro B crash site). _purge() reclaims the id-side map.
 	if n != null:
 		_parked.erase(n.get_instance_id())
 		_reused[key] = int(_reused[key]) + 1

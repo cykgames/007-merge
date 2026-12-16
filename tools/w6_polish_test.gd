@@ -20,6 +20,9 @@ extends Node
 ##                    draw_fruit() must really consume parts_for().
 ##   POOL_UNIT        direct pool exercise: N acquire/release cycles create at
 ##                    most CAP nodes, the rest are REUSED (identity-proven).
+##   POOL_UAF         free a scene that OWNS park nodes, then re-instantiate
+##                    and acquire from that park again (W6 re-review NEW-1:
+##                    the shipped Restart path died with signal 11 here).
 ##   FX_BUDGET        particle budget: burst spam never exceeds MAX_BURSTS
 ##                    live emitters, and fx.gd is churn-free by construction
 ##                    (no create_tween / create_timer / queue_free in its body).
@@ -101,6 +104,7 @@ func _ready() -> void:
 	_sec_backdrop_art()
 	_sec_fruit_art()
 	_sec_pool_unit()
+	_sec_pool_uaf()
 	_sec_fx_contract()
 	_sec_persist()
 	_sec_perf_audio()
@@ -665,6 +669,79 @@ func _sec_pool_unit() -> void:
 	_expect(created_after - created_before == 5,
 		"POOL prefill creates at most the missing nodes (+%d for 3 calls of 5)"
 		% (created_after - created_before))
+
+
+# --------------------------------------------------------------- POOL_UAF --
+## W6 re-review NEW-1: the MEDIUM-3 guard called get_instance_id() on entries
+## that had already failed is_instance_valid() -- a use-after-free that killed
+## the shipped Restart path (reviewer repro A: 5/5 signal 11 in _purge via
+## _ready -> prefill; repro B: 3/3 in _acquire via Fx.burst after a reload).
+## Shape: free a scene that OWNS park nodes, then re-instantiate and acquire
+## from that park again. The old POOL_RELOAD case missed it because it
+## instantiated the fresh scene while the old one was still parented, and the
+## POOL_UNIT purge case used a lightweight scratch scene whose freed memory
+## was not yet reused.
+func _sec_pool_uaf() -> void:
+	if not _has_static(POOL_PATH, "acquire_scene") or not _has_static(POOL_PATH, "release"):
+		_expect(false, "POOL_UAF pool.gd exposes acquire_scene()/release()")
+		return
+	var fruit_scene: PackedScene = load("res://scenes/fruit.tscn")
+	var fx_scripts := {
+		"burst": load("res://scripts/fx_burst.gd"),
+		"ring": load("res://scripts/fx_ring.gd"),
+		"float": load("res://scripts/fx_float.gd"),
+	}
+	# Round 1 -- the victim: a real main.tscn instance whose _ready prefills the
+	# fruit park. Park 6 fruits + one node per FX key under the scene it owns.
+	var victim: Node = load("res://scenes/main.tscn").instantiate()
+	add_child(victim)
+	var parked := 0
+	for i in 6:
+		var f: Node = _static(POOL_PATH, "acquire_scene",
+				["fruit", fruit_scene, victim.get_node("Fruits")])
+		if f != null:
+			_static(POOL_PATH, "release", ["fruit", f])
+			parked += 1
+	for key in fx_scripts:
+		var n: Node = _static(POOL_PATH, "acquire_script",
+				[key, fx_scripts[key], victim.get_node("Effects")])
+		if n != null:
+			_static(POOL_PATH, "release", [key, n])
+			parked += 1
+	_expect(parked == 9, "POOL_UAF victim scene parked 9 nodes (n=%d)" % parked)
+	remove_child(victim)
+	victim.free()
+	# Round 2 -- the reviewer's repro-A shape: the next instantiate re-runs
+	# _ready -> Pool.prefill -> _purge over the freed entries. Pre-fix this
+	# dies with signal 11 (5/5); post-fix it must survive.
+	var fresh: Node = load("res://scenes/main.tscn").instantiate()
+	add_child(fresh)
+	_expect(is_instance_valid(fresh),
+		"POOL_UAF re-instantiate after freeing a park owner survives")
+	# Fix item 3: the shipped reload path must purge EVERY park, not just
+	# "fruit" -- the FX parks ("burst"/"ring"/"float") were never purged, so
+	# after a reload they held freed nodes permanently (repro B crash site).
+	_expect(_has_static(POOL_PATH, "purge_all"),
+		"POOL_UAF pool.gd exposes purge_all()")
+	_expect(_src(GAME_PATH).contains("purge_all"),
+		"POOL_UAF game.gd reload path purges every park before prefill")
+	# Repro-B shape: acquire from the parks that just lost their owner. Freed
+	# entries must be skipped, never touched.
+	var f2: Node = _static(POOL_PATH, "acquire_scene",
+			["fruit", fruit_scene, fresh.get_node("Fruits")])
+	_expect(f2 != null and is_instance_valid(f2),
+		"POOL_UAF fruit acquire after owner freed returns a valid node")
+	if f2 != null and is_instance_valid(f2):
+		_static(POOL_PATH, "release", ["fruit", f2])
+	for key in fx_scripts:
+		var n: Node = _static(POOL_PATH, "acquire_script",
+				[key, fx_scripts[key], fresh.get_node("Effects")])
+		_expect(n != null and is_instance_valid(n),
+			"POOL_UAF FX park '%s' acquire after owner freed is valid" % key)
+		if n != null and is_instance_valid(n):
+			_static(POOL_PATH, "release", [key, n])
+	remove_child(fresh)
+	fresh.free()
 
 
 # --------------------------------------------------------------- FX_CONTRACT --
