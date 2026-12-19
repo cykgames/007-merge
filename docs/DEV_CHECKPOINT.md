@@ -85,3 +85,12 @@ set GODOT=%USERPROFILE%\tools\godot-4.7.2\Godot_v4.7.2-stable_win64_console.exe
    Web export font fallback (SystemFont names are desktop-only; embedded
    ZCOOL covers common hanzi, rare zh-Hant glyphs may tofu on Web).
 5. Privacy scrub before first push (own commits only; upstream not imported).
+
+## Audio replacement pass (2026-12-19, games_audio)
+
+Procedural sine-wave synth replaced with real CC0 assets (commit `f68ce19`, not pushed):
+- **BGM**: 1 chill loop (lost-in-the-meadows, OGG 45s mono 32k) added via sfx.gd BGM player.
+- **SFX**: 6 Kenney CC0 (drop/merge/combo/pop/unlock/game_over); merge/combo use pitch_scale to keep the "bigger = lower / combo = higher" feel.
+- **API preserved**: prewarm()/play_*/stop_all/muted unchanged -> game.gd untouched; w6_polish_test cache threshold adapted 16 -> 6 (streaming design), invariants kept.
+- **Credits**: CREDITS.md 1 BGM + 6 SFX with URL + license + download date.
+- **APK**: 28.35 -> 28.54 MB (+0.20 MB, within +3 MB budget).
