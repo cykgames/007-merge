@@ -866,13 +866,18 @@ func _sec_perf_audio() -> void:
 		"PERF_AUDIO _ready() prewarms the stream cache (no first-play synth spike)")
 	_expect(src.contains("_exit_tree"),
 		"PERF_AUDIO players are stopped on exit (no leaked AudioStreamPlaybackWAV)")
-	# The cache must already hold every stream a normal run can ask for:
-	# 12 tier tones + drop + pop + unlock + game-over + the combo ladder.
+	# The cache must already hold every stream a normal run can ask for.
+	# Asset redesign (2026-12-19): the old synth cached per-tier/per-combo
+	# variations (12 tier tones + 12 combo ladder + drop/pop/unlock/game-over
+	# >= 16). The CC0-asset design has 6 unique streams (drop/merge/combo/
+	# pop/unlock/game_over); merge/combo vary via pitch_scale, not separate
+	# streams. Invariant preserved: cache warm before gameplay, no first-play
+	# load hitch.
 	var cache = sfx.get("_cache")
 	var n := 0
 	if cache is Dictionary:
 		n = (cache as Dictionary).size()
-	_expect(n >= 16,
+	_expect(n >= 6,
 		"PERF_AUDIO stream cache is warm before gameplay (cached=%d)" % n)
 
 
