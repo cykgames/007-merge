@@ -34,7 +34,8 @@ Suika-like 水果合成 puzzle：點一下投放、同級水果相撞合成進�
 
 ## 操作
 
-- 觸控：點一下投放、按住拖曳瞄準、下方按鈕用技能（`emulate_mouse_from_touch=true`）
+- 觸控：按住拖曳只瞄準（**不會**投放，放手也不算）、乾淨點一下（按下→放開，手指移動
+  ≤ `TAP_SLOP` 20px）才投放、下方按鈕用技能（`emulate_mouse_from_touch=true`）
 - 桌面：滑鼠瞄準、左鍵/空格投放、1/2/3 技能、右鍵/Esc 取消錘子、R 重開
 
 ## 設計來源與授權
@@ -109,7 +110,8 @@ Gotchas（踩過的坑，詳見 cykagent6 `docs/lessons.md`）：
 
 Open polish（尚未修）：
 - 19.5:9 手機上下 letterbox 黑邊 → 考慮用 backdrop 填滿
-- 拖曳瞄準的 release-drop UX（目前點按即投）
+- ~~拖曳瞄準的 release-drop UX~~：2026-12-23 已依使用者指示改成 tap-to-drop
+  （滑動只瞄準不投放，點一下放手才投）
 - Web export 字型 fallback
 
 證據位置：

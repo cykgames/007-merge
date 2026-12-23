@@ -4,6 +4,9 @@ extends Node2D
 const FRUIT_SCENE := preload("res://scenes/fruit.tscn")
 
 const DROP_COOLDOWN := 0.40
+## Pointer travel (viewport px, 720x1280 basis) still treated as a tap.
+## Past this the gesture is a slide: it only aims the preview, never drops.
+const TAP_SLOP := 20.0
 const COMBO_WINDOW := 1.6      ## 這麼久之內的連續合成算一次連鎖
 const COMBO_MAX_MULT := 5.0
 const DANGER_LIMIT := 2.2      ## 越線停留這麼久就結束
@@ -95,6 +98,10 @@ static func skill_content_margin_left() -> float:
 
 var _playing := true
 var _cooldown := 0.0
+## Tap-to-drop pointer tracking (see _unhandled_input).
+var _pointer_down := false
+var _pointer_drag := false
+var _pointer_press_pos := Vector2.ZERO
 var _combo_timer := 0.0
 var _combo_shown := 0	## last combo number actually written to the label
 var _danger := 0.0
@@ -172,15 +179,28 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not _playing:
 		return
 
-	if event is InputEventMouseButton and event.pressed:
+	if event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_LEFT:
-			if hammer_armed:
-				_swing_hammer(get_global_mouse_position())
-			else:
-				_drop()
-		elif event.button_index == MOUSE_BUTTON_RIGHT:
+			if event.pressed:
+				_pointer_down = true
+				_pointer_drag = false
+				_pointer_press_pos = event.position
+			elif _pointer_down:
+				# Tap-to-drop: only a press+release with the pointer nearly
+				# still counts. A press that slid was aiming -- lift and tap.
+				_pointer_down = false
+				var moved: float = event.position.distance_to(_pointer_press_pos)
+				if not _pointer_drag and moved <= TAP_SLOP:
+					_do_tap()
+				_pointer_drag = false
+		elif event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
 			hammer_armed = false
 			_refresh_ui()
+		return
+
+	if event is InputEventMouseMotion and _pointer_down and not _pointer_drag:
+		if event.position.distance_to(_pointer_press_pos) > TAP_SLOP:
+			_pointer_drag = true
 		return
 
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -199,6 +219,16 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 # ---------------------------------------------------------------- 投放
+
+## A clean tap just released: drop the fruit, or swing the armed hammer.
+func _do_tap() -> void:
+	if not _playing:
+		return
+	if hammer_armed:
+		_swing_hammer(get_global_mouse_position())
+	else:
+		_drop()
+
 
 func _update_preview(delta: float) -> void:
 	var r := FruitDB.radius_of(current_tier)
@@ -483,6 +513,8 @@ func _game_over() -> void:
 	_playing = false
 	preview.visible = false
 	hammer_armed = false
+	_pointer_down = false
+	_pointer_drag = false
 	# 圖鑑高亮是「本局剛合成」的語意，結算畫面蓋上去之後它一直閃在最後一顆
 	# 水果後面（而且 codex._process 每幀重畫）。結束就清掉（W6 複審 M0）。
 	codex.highlight = -1

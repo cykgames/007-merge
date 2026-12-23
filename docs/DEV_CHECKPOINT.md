@@ -94,3 +94,23 @@ Procedural sine-wave synth replaced with real CC0 assets (commit `f68ce19`, not 
 - **API preserved**: prewarm()/play_*/stop_all/muted unchanged -> game.gd untouched; w6_polish_test cache threshold adapted 16 -> 6 (streaming design), invariants kept.
 - **Credits**: CREDITS.md 1 BGM + 6 SFX with URL + license + download date.
 - **APK**: 28.35 -> 28.54 MB (+0.20 MB, within +3 MB budget).
+
+## Tap-to-drop gesture (2026-12-23, user report)
+
+User: "改成手壓住後有滑動，就不要掉水果，點擊一下（手要有離開）才掉水果".
+Before: `_unhandled_input` dropped on mouse-button PRESS, so every touch that
+aimed by sliding also dropped.
+
+- scripts/game.gd: pointer state (`_pointer_down/_pointer_drag/_pointer_press_pos`)
+  + `TAP_SLOP = 20.0` (viewport px). Press arms; MouseMotion past slop latches
+  `_pointer_drag`; release drops only if not dragged AND release is within
+  slop of press. Drag releases never drop (lift, then tap). `_do_tap()` keeps
+  the armed-hammer path (tap swings, slide keeps it armed). `_game_over()`
+  clears the pointer state. Keyboard (Space/1/2/3/Esc/R) unchanged.
+- tests/test_tap_drop.gd/.tscn (new, headless): 16/16 PASS — slide no-drop,
+  slide-back-to-start no-drop, release-far no-drop, clean tap drops 1,
+  sub-slop jitter drops, slide-then-tap drops, right button ignored,
+  hammer slide keeps armed / tap swings.
+- Regression: smoke PASS (score=73, gameover_visible=true, best>0),
+  tools/w6_polish_test PASS 109 checks, no script errors.
+- APK re-exported to build/007-merge.apk (same package com.cykgames.fruitmerge).
