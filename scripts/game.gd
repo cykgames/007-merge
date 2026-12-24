@@ -2,6 +2,7 @@ extends Node2D
 ## 水果合成 —— 主遊戲邏輯。
 
 const FRUIT_SCENE := preload("res://scenes/fruit.tscn")
+const GlowFx := preload("res://fx/glow_fx.gd")
 
 const DROP_COOLDOWN := 0.40
 ## Pointer travel (viewport px, 720x1280 basis) still treated as a tap.
@@ -113,6 +114,8 @@ var _shake_tweens: Dictionary = {}
 var _toast: Label
 var _toast_tween: Tween
 var _guide: Node2D
+## Soft additive halo behind the drop preview (VFX pass); tinted/resized per tier.
+var _preview_halo: Sprite2D
 
 
 func _ready() -> void:
@@ -121,6 +124,9 @@ func _ready() -> void:
 	_guide = Node2D.new()
 	_guide.draw.connect(_draw_guide)
 	preview.add_child(_guide)
+
+	_preview_halo = GlowFx.halo2d(Color.WHITE, 128.0)
+	preview.add_child(_preview_halo)
 
 	Fx.reset_announce()
 	# A scene reload frees every node the old scene owned -- including the FX
@@ -264,6 +270,11 @@ func _apply_current_tier() -> void:
 	next_skin.fit_to_radius(34.0)
 	if _guide != null:
 		_guide.queue_redraw()
+	if _preview_halo != null:
+		var r := FruitDB.radius_of(current_tier)
+		var col := FruitDB.color_of(current_tier)
+		_preview_halo.modulate = Color(col.r, col.g, col.b, 0.30)
+		_preview_halo.scale = Vector2.ONE * (r * 2.6 / 128.0)
 
 
 func _draw_guide() -> void:
@@ -328,8 +339,10 @@ func _do_merge(a: Fruit, b: Fruit) -> void:
 		energy = minf(energy + 30.0, ENERGY_MAX)
 		Fx.burst(effects_root, pos, col, old_radius, 40)
 		Fx.ring(effects_root, pos, Color(1, 1, 1), old_radius * 1.4)
+		Fx.glow(effects_root, pos, col, old_radius * 1.5)
 		Fx.float_text(effects_root, pos, "DOUBLE MELON BOOM!", Color("ff5470"), 40)
 		_shake = 22.0
+		VisualFx.flash(Color(1.0, 0.85, 0.7), 0.30, 4.0)
 		Sfx.play_pop()
 	else:
 		base = FruitDB.value_of(result)
@@ -337,7 +350,10 @@ func _do_merge(a: Fruit, b: Fruit) -> void:
 		_spawn_fruit(result, pos, vel)
 		Fx.burst(effects_root, pos, col, old_radius)
 		Fx.ring(effects_root, pos, col, FruitDB.radius_of(result))
+		# Soft warm glow on the freshly merged ("ripened") fruit.
+		Fx.glow(effects_root, pos, col, FruitDB.radius_of(result))
 		_shake = maxf(_shake, minf(FruitDB.radius_of(result) * 0.08, 15.0))
+		VisualFx.flash(Color(1, 1, 1), 0.22, 5.0)
 		Sfx.play_merge(result)
 		_on_reached(result, pos)
 
@@ -483,6 +499,7 @@ func _swing_hammer(world_pos: Vector2) -> void:
 	hammer_armed = false
 	Fx.burst(effects_root, target.global_position, FruitDB.color_of(target.tier), target.radius, 26)
 	Fx.ring(effects_root, target.global_position, Color(1, 1, 1), target.radius)
+	Fx.glow(effects_root, target.global_position, FruitDB.color_of(target.tier), target.radius)
 	Sfx.play_pop()
 	_shake = 10.0
 	target.is_merging = true

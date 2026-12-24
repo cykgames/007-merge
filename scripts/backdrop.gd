@@ -12,6 +12,7 @@ extends Node2D
 
 ## 天空漸層用幾條橫帶畫出來（免 texture，APK 零增量）
 const SKY_BANDS := 26
+const GlowFx := preload("res://fx/glow_fx.gd")
 
 ## 0..1，越接近 1 說明越危險，死亡線會變紅並加速閃爍。
 ## 注意：本節點 _process() 每幀 queue_redraw()（視差需要），所以這裡不需要
@@ -110,8 +111,32 @@ func _draw() -> void:
 	for l in _layers:
 		BackdropArt.draw_layer(self, l, _time)
 
+	_draw_depth()
 	_draw_jar()
 	_draw_death_line()
+
+
+## Cheap depth (VFX pass): a soft accent glow behind the jar so the play area
+## pops off the backdrop, plus top/bottom vignette bands. Pure draw calls --
+## no nodes, no per-frame allocation (the glow texture is the shared kit one).
+func _draw_depth() -> void:
+	var w := GameLayout.SCREEN.x
+	var h := GameLayout.SCREEN.y
+	var glow := GlowFx.glow_texture()
+	if glow != null:
+		draw_texture_rect(glow, Rect2(w * 0.5 - 330.0, h * 0.46 - 330.0, 660.0, 660.0),
+				false, Color(_accent.r, _accent.g, _accent.b, 0.07))
+	# Bottom vignette: 6 bands darkening toward the floor.
+	for i in 6:
+		var f := float(i) / 5.0
+		var y := lerpf(h * 0.74, h, f)
+		var y2 := lerpf(h * 0.74, h, (float(i) + 1.0) / 5.0)
+		draw_rect(Rect2(0.0, y, w, y2 - y + 1.0), Color(0.02, 0.01, 0.05, 0.04 + 0.10 * f))
+	# Top vignette: 3 bands, strongest at the very top.
+	for i in 3:
+		var ft := 1.0 - float(i) / 3.0
+		draw_rect(Rect2(0.0, h * 0.02 * float(i), w, h * 0.02 + 1.0),
+				Color(0.02, 0.01, 0.05, 0.03 + 0.07 * ft))
 
 
 func _draw_jar() -> void:

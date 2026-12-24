@@ -13,20 +13,24 @@ extends RefCounted
 const MAX_BURSTS := 6
 const MAX_RINGS := 6
 const MAX_FLOATS := 8
+const MAX_GLOWS := 6
 
 ## 每種特效的動畫時長（秒）
 const BURST_LIFE := 0.72
 const RING_LIFE := 0.46
 const FLOAT_LIFE := 1.05
+const GLOW_LIFE := 0.55
 
 const BURST_SCRIPT := preload("res://scripts/fx_burst.gd")
 const RING_SCRIPT := preload("res://scripts/fx_ring.gd")
 const FLOAT_SCRIPT := preload("res://scripts/fx_float.gd")
+const GLOW_SCRIPT := preload("res://scripts/fx_glow.gd")
 
 static var _dot: ImageTexture
 static var _bursts: Array = []
 static var _rings: Array = []
 static var _floats: Array = []
+static var _glows: Array = []
 
 # --- Announcement queue ------------------------------------------------------
 # Big message floats (codex unlocks, watermelon born) play one at a time so
@@ -67,6 +71,16 @@ static func ring(parent: Node2D, pos: Vector2, color: Color, radius: float) -> v
 		return
 	n.call("fire", pos, color, radius)
 	Pool.animate(n, "ring", RING_LIFE)
+
+
+## 合成瞬間的柔軟光暈（VFX pass）：additive halo 向外綻放再淡出，
+## 墊在硬邊 burst/ring 下面當「暖光」層。池內節點，零配置。
+static func glow(parent: Node2D, pos: Vector2, color: Color, radius: float) -> void:
+	var n := _slot("glow", GLOW_SCRIPT, parent, _glows, MAX_GLOWS)
+	if n == null:
+		return
+	n.call("fire", pos, color, radius)
+	Pool.animate(n, "glow", GLOW_LIFE)
 
 
 static func float_text(parent: Node2D, pos: Vector2, text: String, color: Color,

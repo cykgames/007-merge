@@ -12,6 +12,7 @@ config/icon="res://icon.svg"
 
 SaveData="*res://scripts/save_data.gd"
 Sfx="*res://scripts/sfx.gd"
+VisualFx="*res://fx/VisualFx.gd"
 
 [display]
 

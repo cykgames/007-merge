@@ -12,10 +12,18 @@ var _r0 := 20.0
 var _w0 := 6.0
 var _inner := Color(1, 1, 1, 1)
 var _outer := Color(1, 1, 1, 1)
+## Soft additive glow that rides along with the shockwave (VFX pass). Pure
+## function of t like everything else here -- the FX_CONTRACT gate drives this
+## node at 30/60/120 fps and demands identical results.
+var _halo: Sprite2D
 
 
 func _ready() -> void:
 	z_index = 44
+	const GlowFx := preload("res://fx/glow_fx.gd")
+	_halo = GlowFx.halo2d(Color.WHITE, 128.0)
+	_halo.z_index = 0
+	add_child(_halo)
 
 
 func fire(pos: Vector2, color: Color, radius: float) -> void:
@@ -28,6 +36,9 @@ func fire(pos: Vector2, color: Color, radius: float) -> void:
 	_w = _w0
 	_outer = Color(1, 1, 1, 0.92)
 	_inner = Color(color.r, color.g, color.b, 0.95)
+	if _halo != null:
+		_halo.modulate = Color(color.r, color.g, color.b, 0.55)
+		_halo.scale = Vector2.ONE * (_r * 0.018)
 	modulate = Color.WHITE
 	visible = true
 	queue_redraw()
@@ -48,6 +59,10 @@ func update_fx(t: float) -> void:
 	_r = lerpf(16.0, 26.0 + _r0 * 3.4, e)
 	_w = maxf(1.2, _w0 * (1.0 - 0.65 * t))
 	modulate.a = clampf(1.0 - t * t * 1.15, 0.0, 1.0)
+	if _halo != null:
+		# Glow follows the ring radius (pure function of t via _r) and fades.
+		_halo.scale = Vector2.ONE * (_r * 0.018)
+		_halo.modulate.a = clampf(0.55 * (1.0 - t * t * 1.3), 0.0, 1.0)
 	queue_redraw()
 
 

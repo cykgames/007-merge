@@ -1290,6 +1290,9 @@ func _warm_fx() -> void:
 		Fx.burst(main.effects_root, p + Vector2(0, float(i) * 6.0), Color(1, 0.8, 0.4), 40.0, 10)
 		Fx.ring(main.effects_root, p + Vector2(0, float(i) * 6.0), Color(1, 1, 1), 40.0)
 		Fx.float_text(main.effects_root, p + Vector2(0, float(i) * 6.0), "+%d" % i, Color.WHITE, 30)
+		# VFX pass: warm the soft-glow pool too, so its cold-start
+		# instantiations land before the PERF_ALLOC window, like the others.
+		Fx.glow(main.effects_root, p + Vector2(0, float(i) * 6.0), Color(1, 0.9, 0.6), 40.0)
 
 
 ## Node-type census of a subtree. Used on a FRESHLY instantiated main.tscn so

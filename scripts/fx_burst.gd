@@ -9,9 +9,21 @@ extends CPUParticles2D
 
 var live := false
 
+## Shared additive blend for the soft glow particles (one material, all bursts).
+static var _add_mat: CanvasItemMaterial
+
 
 func _ready() -> void:
-	texture = Fx.dot_texture()
+	# Soft radial glow sprite (shared kit texture) instead of the old hard
+	# 16 px dot, drawn additively so overlapping sparks bloom instead of
+	# stacking as flat discs. Particle COUNT is unchanged (budget untouched).
+	const GlowFx := preload("res://fx/glow_fx.gd")
+	var glow := GlowFx.glow_texture()
+	texture = glow if glow != null else Fx.dot_texture()
+	if _add_mat == null:
+		_add_mat = CanvasItemMaterial.new()
+		_add_mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	material = _add_mat
 	emitting = false
 	one_shot = true
 	explosiveness = 1.0
@@ -49,8 +61,10 @@ func fire(pos: Vector2, tint: Color, radius: float, count: int) -> void:
 	gravity = Vector2(0, 760.0 + radius * 4.2)
 	initial_velocity_min = radius * 2.6
 	initial_velocity_max = radius * 7.2
-	scale_amount_min = radius * 0.006
-	scale_amount_max = radius * 0.014
+	# glow.png is 128 px vs the old 16 px dot: divide the scale by ~6 so the
+	# soft blobs keep (slightly larger) the old footprint.
+	scale_amount_min = radius * 0.001
+	scale_amount_max = radius * 0.0022
 	modulate = Color.WHITE
 	visible = true
 	emitting = true
