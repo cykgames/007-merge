@@ -112,8 +112,67 @@ func _draw() -> void:
 		BackdropArt.draw_layer(self, l, _time)
 
 	_draw_depth()
+	_draw_stars()
+	_draw_fog()
 	_draw_jar()
 	_draw_death_line()
+
+
+## Star field (VFX pass 2): deterministic seeded positions cached once, each
+## star twinkles on its own phase/speed. Pure draw calls, no nodes.
+static var _stars: Array = []
+
+
+func _draw_stars() -> void:
+	if _stars.is_empty():
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 20261224
+		for i in 46:
+			_stars.append({
+				"x": rng.randf(), "y": rng.randf() * 0.62,
+				"r": rng.randf_range(0.7, 2.1),
+				"ph": rng.randf() * TAU, "sp": rng.randf_range(0.6, 2.2),
+				"big": i < 6,
+			})
+	var w := GameLayout.SCREEN.x
+	var h := GameLayout.SCREEN.y
+	for s in _stars:
+		var tw := 0.5 + 0.5 * sin(_time * float(s["sp"]) + float(s["ph"]))
+		var a := 0.10 + 0.30 * tw
+		var p := Vector2(float(s["x"]) * w, float(s["y"]) * h)
+		var r := float(s["r"])
+		draw_circle(p, r, Color(1, 1, 1, a))
+		if bool(s["big"]):
+			# 4-point sparkle on the brightest few stars.
+			var l := r * 3.2
+			draw_line(p - Vector2(l, 0), p + Vector2(l, 0), Color(1, 1, 1, a * 0.5), 1.0, true)
+			draw_line(p - Vector2(0, l), p + Vector2(0, l), Color(1, 1, 1, a * 0.5), 1.0, true)
+
+
+## Layered fog / cloud bands (VFX pass 2): stretched soft-glow ellipses drifting
+## at different speeds = cheap atmospheric depth between sky and jar.
+func _draw_fog() -> void:
+	var glow := GlowFx.glow_texture()
+	if glow == null:
+		return
+	var w := GameLayout.SCREEN.x
+	var h := GameLayout.SCREEN.y
+	var bands := [
+		{"y": 0.30, "hh": 0.15, "sp": 0.030, "a": 0.050},
+		{"y": 0.50, "hh": 0.18, "sp": 0.045, "a": 0.040},
+		{"y": 0.68, "hh": 0.14, "sp": 0.060, "a": 0.030},
+	]
+	for i in bands.size():
+		var b: Dictionary = bands[i]
+		var drift := sin(_time * float(b["sp"]) * TAU + float(i) * 2.1) * w * 0.06
+		var bw := w * 1.5
+		var bh := h * float(b["hh"])
+		var rect := Rect2(w * 0.5 - bw * 0.5 + drift, h * float(b["y"]) - bh * 0.5, bw, bh)
+		draw_texture_rect(glow, rect, false,
+				Color(_accent.r, _accent.g, _accent.b, float(b["a"])))
+		# Brighter thin core inside each band.
+		draw_texture_rect(glow, Rect2(rect.position.x + bw * 0.18, rect.position.y + bh * 0.30,
+				bw * 0.64, bh * 0.40), false, Color(1, 1, 1, float(b["a"]) * 0.5))
 
 
 ## Cheap depth (VFX pass): a soft accent glow behind the jar so the play area
@@ -137,6 +196,13 @@ func _draw_depth() -> void:
 		var ft := 1.0 - float(i) / 3.0
 		draw_rect(Rect2(0.0, h * 0.02 * float(i), w, h * 0.02 + 1.0),
 				Color(0.02, 0.01, 0.05, 0.03 + 0.07 * ft))
+	# Breathing parallax halo (VFX pass 2): a second, tighter glow that drifts
+	# slightly against the fog bands so the jar area feels lit from behind.
+	if glow != null:
+		var bs := 420.0 + 26.0 * sin(_time * 0.7)
+		var bx := w * 0.5 + sin(_time * 0.11) * 12.0
+		draw_texture_rect(glow, Rect2(bx - bs * 0.5, h * 0.42 - bs * 0.5, bs, bs),
+				false, Color(1, 1, 1, 0.045))
 
 
 func _draw_jar() -> void:
@@ -151,6 +217,27 @@ func _draw_jar() -> void:
 	# 玻璃反光（很淡，只是讓罐壁不那麼平）
 	draw_line(Vector2(l + 22, top + 70), Vector2(l + 22, bot - 220), Color(1, 1, 1, 0.028), 16.0, true)
 	draw_line(Vector2(r - 30, top + 130), Vector2(r - 30, bot - 320), Color(1, 1, 1, 0.02), 9.0, true)
+
+	# Glass sheen (VFX pass 2): edge highlights + inner reflection strokes so
+	# the jar reads as a curved glass cylinder, not a flat rounded rect.
+	var glow := GlowFx.glow_texture()
+	if glow != null:
+		# Left inner edge highlight (tall soft column) + fainter right edge.
+		draw_texture_rect(glow, Rect2(l + 4, top + 30, 30, bot - top - 190),
+				false, Color(1, 1, 1, 0.10))
+		draw_texture_rect(glow, Rect2(r - 34, top + 90, 22, bot - top - 330),
+				false, Color(1, 1, 1, 0.05))
+		# Top rim catch-light.
+		draw_texture_rect(glow, Rect2(l + 10, top - 14, r - l - 20, 26),
+				false, Color(1, 1, 1, 0.09))
+		# Floor catch-light where fruits rest.
+		draw_texture_rect(glow, Rect2(l + 24, bot - 26, r - l - 48, 30),
+				false, Color(1, 1, 1, 0.06))
+		# Two diagonal reflection strokes, upper-left inside the jar.
+		draw_set_transform(Vector2(l + 90, top + 150), -0.42, Vector2.ONE)
+		draw_texture_rect(glow, Rect2(-9, -80, 18, 160), false, Color(1, 1, 1, 0.07))
+		draw_texture_rect(glow, Rect2(16, -46, 10, 92), false, Color(1, 1, 1, 0.05))
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
 func _draw_death_line() -> void:

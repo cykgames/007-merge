@@ -13,6 +13,8 @@ extends RigidBody2D
 
 signal merge_requested(a: Fruit, b: Fruit)
 
+const GlowFx := preload("res://fx/glow_fx.gd")
+
 ## 半徑 -> 共用碰撞形狀。水果外形只有 12 種，shape 重複使用即可。
 static var _shapes := {}
 
@@ -108,6 +110,20 @@ func reset_for_pool() -> void:
 	if skin != null:
 		skin.scale = Vector2.ONE
 	set_process(false)
+
+
+## Soft contact shadow (VFX pass 2): the shared kit blob-shadow texture drawn
+## under the fruit, offset toward world-down (counter-rotated so it never
+## orbits with the body). Draw calls only -- no extra node, no allocation;
+## the parent draws before its Skin child, so the fruit sits on top of it.
+func _draw() -> void:
+	var sh := GlowFx.shadow_texture()
+	if sh == null:
+		return
+	var size := radius * 2.7
+	var off := Vector2(0.0, radius * 0.72).rotated(-rotation)
+	draw_texture_rect(sh, Rect2(off - Vector2(size, size) * 0.5, Vector2(size, size)),
+			false, Color(0.02, 0.01, 0.05, 0.26))
 
 
 func _on_body_entered(body: Node) -> void:

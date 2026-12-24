@@ -114,3 +114,36 @@ aimed by sliding also dropped.
 - Regression: smoke PASS (score=73, gameover_visible=true, best>0),
   tools/w6_polish_test PASS 109 checks, no script errors.
 - APK re-exported to build/007-merge.apk (same package com.cykgames.fruitmerge).
+
+## VFX pass 2 — characters & scenes (2026-12-24)
+
+Visual-only pass: fruits read as glossy 3D spheres, backdrop gains depth.
+No gameplay/collision/HUD/audio/save changes; zero new nodes (draw calls +
+cached textures only), so pool/alloc budgets are untouched.
+
+- scripts/fruit_art.gd: `grad_texture(base)` — per-colour cached 128x128
+  glossy-sphere texture (radial gradient highlight top-left -> dark
+  bottom-right, specular blob, rim-light arc, edge falloff + bottom-right
+  occlusion). New part flag `grad` (`_cg`) renders body fills through it;
+  flat "lightened inner disc" parts removed from all 12 tiers + wild.
+- scripts/fruit_skin.gd: rim pass upgraded — thin dark outline ring,
+  brighter upper-left rim-light arc, cool bounce arc lower-right, soft
+  inner contact-shadow arc at the bottom. Faces untouched/readable.
+- scripts/fruit.gd: `_draw()` contact shadow — shared kit `fx/shadow.png`
+  blob under each fruit, counter-rotated to stay world-down. No extra node.
+- scripts/backdrop.gd: seeded star field (46 stars, twinkle + 4-point
+  sparkle on 6), 3 drifting fog/glow bands, breathing parallax halo, jar
+  glass sheen (edge highlight columns, top rim + floor catch-light, two
+  diagonal reflection strokes). All pure draw calls.
+- fx/glow_fx.gd: fixed `DEPTH_DRAW_NEVER` -> `DEPTH_DRAW_DISABLED`
+  (invalid enum in Godot 4.7.2; kit did not compile before this pass).
+- tools/shot_vfx.gd: optional user arg overrides output filename
+  (`-- vfx2_shot.png`); default unchanged.
+
+Verification (all RC=0): test_core MERGE_TEST_PASS (12), test_tap_drop
+TEST_TAP_DROP PASS (16), w6_polish_test W6_PASS checks=109 FAILS=0,
+audio_assets_test AUDIO_PASS, smoke score=277 gameover_visible=true,
+headless boot of scenes/main.tscn with zero ERROR lines.
+Screenshot build/vfx2_shot.png inspected vs build/vfx_shot.png: fruits now
+glossy spheres with specular + rim + contact shadow, faces still readable,
+backdrop has stars/fog/jar sheen.

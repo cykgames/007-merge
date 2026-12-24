@@ -37,6 +37,13 @@ func _process(_delta: float) -> void:
 func _capture() -> void:
 	await RenderingServer.frame_post_draw
 	var img := get_viewport().get_texture().get_image()
-	print("vfx shot size: ", img.get_size(), "  score=", main.score, "  merges=", main.merges)
-	img.save_png("res://build/vfx_shot.png")
+	# Optional user arg (after `--`) overrides the output filename, e.g.
+	# `-- vfx2_shot.png` for the pass-2 screenshot.
+	var out := "vfx_shot.png"
+	var args := OS.get_cmdline_user_args()
+	if args.size() > 0 and not String(args[0]).is_empty():
+		out = String(args[0])
+	print("vfx shot size: ", img.get_size(), "  score=", main.score, "  merges=", main.merges,
+			"  out=", out)
+	img.save_png("res://build/" + out)
 	get_tree().quit()

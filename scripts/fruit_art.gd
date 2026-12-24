@@ -18,6 +18,51 @@ extends RefCounted
 
 static var _cache := {}
 
+## Cached glossy-sphere gradient textures, one per body colour (VFX pass 2).
+## Generated once per tier colour at first draw; 128x128 RGBA each, so the
+## whole fruit set costs ~13 small textures of RAM and zero APK bytes.
+static var _grad_cache := {}
+
+
+## Glossy sphere shading baked into a texture: radial gradient body
+## (highlight top-left -> darker bottom-right), a soft specular blob, a
+## rim-light arc and bottom-right occlusion. Drawn as the fruit's body fill
+## (part flag "grad") so every tier reads as a lit 3D fruit while the cute
+## flat parts (face, seeds, leaves) stay on top.
+static func grad_texture(base: Color) -> ImageTexture:
+	var key := str(base)
+	if _grad_cache.has(key):
+		return _grad_cache[key]
+	var n := 128
+	var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
+	var c := float(n - 1) * 0.5
+	var L := Vector3(-0.55, -0.62, 0.56).normalized()
+	var H := (L + Vector3(0.0, 0.0, 1.0)).normalized()
+	for y in n:
+		for x in n:
+			var p := Vector2(x - c, y - c) / c
+			var d := p.length()
+			if d >= 1.0:
+				continue
+			var nz := sqrt(maxf(0.0, 1.0 - d * d))
+			var nv := Vector3(p.x, p.y, nz)
+			var lam := maxf(0.0, nv.dot(L))
+			var shade := 0.40 + 0.78 * lam
+			# Round-off cues: edge falloff + bottom-right occlusion.
+			shade *= 1.0 - 0.30 * smoothstep(0.70, 1.0, d)
+			shade *= 1.0 - 0.22 * smoothstep(0.20, 1.0, clampf(p.dot(Vector2(0.62, 0.78)), 0.0, 1.0))
+			var sp := pow(maxf(0.0, nv.dot(H)), 46.0) * 0.90
+			var rl := 0.0
+			if d > 0.05:
+				rl = pow(maxf(0.0, 1.0 - absf(d - 0.90) / 0.10), 2.0) \
+						* maxf(0.0, p.normalized().dot(Vector2(-0.70, -0.70))) * 0.30
+			var col := base * shade + Color(1, 1, 1, 1) * (sp + rl)
+			col.a = clampf((1.0 - d) / 0.03, 0.0, 1.0)
+			img.set_pixel(x, y, col)
+	var t := ImageTexture.create_from_image(img)
+	_grad_cache[key] = t
+	return t
+
 
 ## Public data surface: the parts a fruit is made of (cached, allocation-free
 ## after the first call per tier).
@@ -53,7 +98,13 @@ static func _draw_part(ci: CanvasItem, p: Dictionary) -> void:
 		"circle":
 			var pos: Vector2 = p.get("pos", Vector2.ZERO)
 			var rad: float = float(p.get("r", 1.0))
-			if p.has("w"):
+			if bool(p.get("grad", false)):
+				var gt := grad_texture(col)
+				if gt != null:
+					ci.draw_texture_rect(gt,
+							Rect2(pos - Vector2(rad, rad), Vector2(rad * 2.0, rad * 2.0)),
+							false, Color(1, 1, 1, 1))
+			elif p.has("w"):
 				ci.draw_arc(pos, rad, 0.0, TAU, 30, col, float(p["w"]), true)
 			else:
 				ci.draw_circle(pos, rad, col)
@@ -90,6 +141,11 @@ static func _dash(ci: CanvasItem, a: Vector2, b: Vector2, dash: float, col: Colo
 # ---------------------------------------------------------------- constructors --
 static func _c(pos: Vector2, rad: float, col: Color) -> Dictionary:
 	return {"kind": "circle", "pos": pos, "r": rad, "color": col}
+
+
+## Body-fill circle rendered with the glossy sphere gradient (VFX pass 2).
+static func _cg(pos: Vector2, rad: float, col: Color) -> Dictionary:
+	return {"kind": "circle", "pos": pos, "r": rad, "color": col, "grad": true}
 
 
 static func _cr(pos: Vector2, rad: float, w: float, col: Color) -> Dictionary:
@@ -206,8 +262,7 @@ static func _build(tier: int) -> Array:
 static func _cherry(r: float, base: Color) -> Array:
 	return [
 		_c(Vector2.ZERO, r, base.darkened(0.45)),
-		_c(Vector2.ZERO, r * 0.93, base),
-		_c(Vector2(-r * 0.12, -r * 0.16), r * 0.70, base.lightened(0.12)),
+		_cg(Vector2.ZERO, r * 0.93, base),
 		_c(Vector2(-r * 0.36, -r * 0.44), r * 0.19, Color(1, 1, 1, 0.5)),
 		_c(Vector2(r * 0.02, -r * 0.92), r * 0.10, Color("6b4226")),
 		_line(Vector2(r * 0.02, -r * 0.92), Vector2(-r * 0.34, -r * 1.46), maxf(1.4, r * 0.06), Color("6b4226")),
@@ -219,8 +274,7 @@ static func _cherry(r: float, base: Color) -> Array:
 static func _strawberry(r: float, base: Color) -> Array:
 	var out: Array = [
 		_c(Vector2(0, -r * 0.06), r * 0.98, base.darkened(0.42)),
-		_c(Vector2(0, -r * 0.04), r * 0.90, base),
-		_c(Vector2(-r * 0.26, -r * 0.40), r * 0.34, base.lightened(0.18)),
+		_cg(Vector2(0, -r * 0.04), r * 0.90, base),
 		_arc(Vector2(0, r * 0.10), r * 0.86, deg_to_rad(35), deg_to_rad(145), maxf(1.6, r * 0.07),
 				base.darkened(0.30)),
 		_arc(Vector2(0, -r * 0.62), r * 0.52, deg_to_rad(200), deg_to_rad(340), maxf(1.4, r * 0.05),
@@ -241,7 +295,7 @@ static func _grape(r: float, base: Color) -> Array:
 			Vector2(-0.22, 0.34), Vector2(0.22, 0.34), Vector2(0.0, 0.04)]
 	for o in offs:
 		var c: Vector2 = o * r
-		out.append(_c(c, r * 0.34, base.darkened(0.25)))
+		out.append(_cg(c, r * 0.34, base.darkened(0.25)))
 		out.append(_c(c + Vector2(-r * 0.10, -r * 0.10), r * 0.11, Color(1, 1, 1, 0.26)))
 	out.append(_seg(Vector2(0, -r * 0.78), Vector2(r * 0.46, -r * 1.30), r * 0.07, maxf(1.4, r * 0.04),
 			Color("6b8f3a")))
@@ -261,9 +315,7 @@ static func _orange(r: float, base: Color) -> Array:
 		star.append(Vector2(cos(a) * rr, -r * 0.86 + sin(a) * rr * 0.5))
 	return [
 		_c(Vector2.ZERO, r, base.darkened(0.45)),
-		_c(Vector2.ZERO, r * 0.93, base),
-		_c(Vector2(-r * 0.14, -r * 0.16), r * 0.66, base.lightened(0.10)),
-		_c(Vector2(-r * 0.38, -r * 0.46), r * 0.16, Color(1, 1, 1, 0.45)),
+		_cg(Vector2.ZERO, r * 0.93, base),
 		_pgon(star, base.darkened(0.35)),
 		_pgon(_blob(Vector2(r * 0.62, -r * 0.86), r * 0.30, 0.42, 0.18, 12, 0.6), Color("2f7d3c")),
 		_arc(Vector2(0, 0), r * 0.90, deg_to_rad(120), deg_to_rad(210), maxf(1.2, r * 0.03),
@@ -275,8 +327,7 @@ static func _orange(r: float, base: Color) -> Array:
 static func _persimmon(r: float, base: Color) -> Array:
 	var out: Array = [
 		_c(Vector2(0, r * 0.04), r * 0.98, base.darkened(0.45)),
-		_c(Vector2(0, r * 0.02), r * 0.92, base),
-		_c(Vector2(-r * 0.16, -r * 0.10), r * 0.62, base.lightened(0.14)),
+		_cg(Vector2(0, r * 0.02), r * 0.92, base),
 		_arc(Vector2(0, r * 0.02), r * 0.74, deg_to_rad(-24), deg_to_rad(84), maxf(1.4, r * 0.04),
 				base.darkened(0.22)),
 		_line(Vector2(-r * 0.62, -r * 0.52), Vector2(r * 0.62, -r * 0.52), maxf(1.2, r * 0.035),
@@ -298,9 +349,7 @@ static func _apple(r: float, base: Color) -> Array:
 	var body := _blob(Vector2.ZERO, r * 0.95, 1.02, -0.10, 20, 0.0)
 	var out: Array = [
 		_pgon(body, base.darkened(0.45)),
-		_c(Vector2.ZERO, r * 0.88, base),
-		_c(Vector2(-r * 0.16, -r * 0.18), r * 0.60, base.lightened(0.12)),
-		_c(Vector2(-r * 0.38, -r * 0.46), r * 0.17, Color(1, 1, 1, 0.48)),
+		_cg(Vector2.ZERO, r * 0.88, base),
 		_c(Vector2(0, -r * 0.80), r * 0.16, base.darkened(0.30)),
 		_stem(r, Color("6b4226")),
 		_line(Vector2(r * 0.06, -r * 1.02), Vector2(r * 0.30, -r * 1.30), maxf(1.2, r * 0.03),
@@ -320,8 +369,7 @@ static func _pear(r: float, base: Color) -> Array:
 	return [
 		_c(Vector2(0, r * 0.30), r * 0.66, base.darkened(0.40)),
 		_c(Vector2(0, -r * 0.34), r * 0.42, base.darkened(0.28)),
-		_c(Vector2(0, r * 0.28), r * 0.60, base),
-		_c(Vector2(-r * 0.20, -r * 0.30), r * 0.30, base.lightened(0.16)),
+		_cg(Vector2(0, r * 0.28), r * 0.60, base),
 		_c(Vector2(-r * 0.30, -r * 0.42), r * 0.12, Color(1, 1, 1, 0.45)),
 		_poly(outline, maxf(1.6, r * 0.045), base.darkened(0.22), true),
 		_poly(PackedVector2Array([Vector2(-r * 0.30, r * 0.62), Vector2(0, r * 0.86),
@@ -338,8 +386,7 @@ static func _peach(r: float, base: Color) -> Array:
 		crease.append(Vector2(-r * 0.10 + sin(f * PI) * r * 0.16, lerpf(-r * 0.86, r * 0.86, f)))
 	return [
 		_c(Vector2.ZERO, r, base.darkened(0.42)),
-		_c(Vector2.ZERO, r * 0.93, base),
-		_c(Vector2(-r * 0.18, -r * 0.20), r * 0.58, base.lightened(0.20)),
+		_cg(Vector2.ZERO, r * 0.93, base),
 		_c(Vector2(r * 0.34, r * 0.30), r * 0.34, Color(0.98, 0.42, 0.48, 0.30)),
 		_c(Vector2(-r * 0.38, -r * 0.46), r * 0.16, Color(1, 1, 1, 0.5)),
 		_poly(crease, maxf(1.6, r * 0.05), base.darkened(0.28)),
@@ -357,8 +404,7 @@ static func _peach(r: float, base: Color) -> Array:
 static func _pineapple(r: float, base: Color) -> Array:
 	var out: Array = [
 		_c(Vector2(0, r * 0.06), r * 0.94, base.darkened(0.45)),
-		_c(Vector2(0, r * 0.06), r * 0.88, base),
-		_c(Vector2(-r * 0.22, -r * 0.16), r * 0.46, base.lightened(0.16)),
+		_cg(Vector2(0, r * 0.06), r * 0.88, base),
 	]
 	for i in range(-2, 3):
 		var off := float(i) * r * 0.34
@@ -386,8 +432,7 @@ static func _pineapple(r: float, base: Color) -> Array:
 static func _cantaloupe(r: float, base: Color) -> Array:
 	var out: Array = [
 		_c(Vector2.ZERO, r, base.darkened(0.42)),
-		_c(Vector2.ZERO, r * 0.93, base),
-		_c(Vector2(-r * 0.18, -r * 0.22), r * 0.56, base.lightened(0.18)),
+		_cg(Vector2.ZERO, r * 0.93, base),
 		_c(Vector2(-r * 0.38, -r * 0.46), r * 0.15, Color(1, 1, 1, 0.42)),
 	]
 	var net := base.lightened(0.42)
@@ -418,8 +463,7 @@ static func _cantaloupe(r: float, base: Color) -> Array:
 static func _watermelon(r: float, base: Color) -> Array:
 	var out: Array = [
 		_c(Vector2.ZERO, r, Color("1d5c33")),
-		_c(Vector2.ZERO, r * 0.94, base),
-		_c(Vector2(-r * 0.20, -r * 0.24), r * 0.54, base.lightened(0.14)),
+		_cg(Vector2.ZERO, r * 0.94, base),
 		_c(Vector2(-r * 0.38, -r * 0.46), r * 0.15, Color(1, 1, 1, 0.40)),
 	]
 	for k in 4:
@@ -447,7 +491,7 @@ static func _watermelon(r: float, base: Color) -> Array:
 static func _wild(r: float) -> Array:
 	var out: Array = [
 		_c(Vector2.ZERO, r, Color(0.24, 0.20, 0.34)),
-		_c(Vector2.ZERO, r * 0.92, Color(0.32, 0.28, 0.46)),
+		_cg(Vector2.ZERO, r * 0.92, Color(0.32, 0.28, 0.46)),
 	]
 	var n := 7
 	for i in n:
